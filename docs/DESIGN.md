@@ -44,7 +44,7 @@
 - The slash command for user-invoked skills (`retro`) differs between tools
   and plugin versions; it is configurable in `skills.retroCommand`.
 - Vendored skills are only as fresh as the last `update-skills.ps1` run.
-- Skill logging relies on PostToolUse hooks. The name of the skill tool and
+- Skill logging relies on PreToolUse hooks. The name of the skill tool and
   its input field are not documented in the same way by both tools, so the
   hook matches loosely (tool name contains "skill", or a `SKILL.md` read).
   The raw entries in `.relay/logs/tools.jsonl` are kept for checking.

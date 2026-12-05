@@ -1,5 +1,6 @@
-# Tool-call logger for relay, run as a PostToolUse hook by Claude Code and
-# Copilot CLI while relay logging is on (relay.ps1 -Log).
+# Tool-call logger for relay, run as a PreToolUse hook by Claude Code and
+# Copilot CLI while relay logging is on (relay.ps1 -Log). PreToolUse, because
+# PostToolUse skips tool calls that fail.
 #
 # Reads the hook payload from stdin and appends one JSON line to
 # $env:RELAY_LOG_DIR/tools.jsonl. It records which skill was used, either via
@@ -46,7 +47,13 @@ try {
     }
     $line = ($entry | ConvertTo-Json -Compress) + "`n"
     $file = Join-Path $env:RELAY_LOG_DIR 'tools.jsonl'
-    [System.IO.File]::AppendAllText($file, $line, (New-Object System.Text.UTF8Encoding $false))
+    # Parallel tool calls run several hooks at once; on Windows the file is
+    # then briefly locked by another hook, so retry instead of losing the line.
+    $enc = New-Object System.Text.UTF8Encoding $false
+    for ($try = 0; $try -lt 40; $try++) {
+        try { [System.IO.File]::AppendAllText($file, $line, $enc); break }
+        catch [System.IO.IOException] { Start-Sleep -Milliseconds (Get-Random -Minimum 10 -Maximum 60) }
+    }
 } catch {
     # Logging is best effort.
 }

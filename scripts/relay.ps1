@@ -166,9 +166,10 @@ function Start-AgentLog([string]$label, [string]$role, [string]$workdir, [bool]$
         hooks   = @([pscustomobject][ordered]@{ type = 'command'; command = "$psExe -NoProfile -ExecutionPolicy Bypass -File `"$hookPath`"" })
     }
     if (-not $settings.hooks) { $settings | Add-Member -NotePropertyName hooks -NotePropertyValue (New-Object PSObject) -Force }
-    $post = @()
-    if ($settings.hooks.PostToolUse) { $post = @($settings.hooks.PostToolUse) }
-    $settings.hooks | Add-Member -NotePropertyName PostToolUse -NotePropertyValue (@($post) + $entry) -Force
+    # PreToolUse sees every call; PostToolUse would miss failed ones.
+    $pre = @()
+    if ($settings.hooks.PreToolUse) { $pre = @($settings.hooks.PreToolUse) }
+    $settings.hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue (@($pre) + $entry) -Force
     if (-not (Test-Path $settingsDir)) { New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null }
     [System.IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
 

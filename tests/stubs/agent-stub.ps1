@@ -49,7 +49,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 # the SKILL.md file (camelCase payload, toolArgs as a JSON string).
 $localSettings = Join-Path (Get-Location) '.claude/settings.local.json'
 if ($role -and (Test-Path $localSettings)) {
-    $hooks = ([System.IO.File]::ReadAllText($localSettings, $utf8) | ConvertFrom-Json).hooks.PostToolUse
+    $hooks = ([System.IO.File]::ReadAllText($localSettings, $utf8) | ConvertFrom-Json).hooks.PreToolUse
     foreach ($h in @($hooks)) {
         $command = [string]$h.hooks[0].command
         if ($command -notmatch '^(\S+) .*-File "([^"]+)"') { continue }
