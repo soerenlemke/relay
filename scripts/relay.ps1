@@ -39,7 +39,8 @@ $ErrorActionPreference = 'Stop'
 # Configuration
 # ---------------------------------------------------------------------------
 
-$root = (git rev-parse --show-toplevel).Trim()
+# The repository is the one this script is installed in, wherever it is called from.
+$root = (git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0) { throw "Not inside a git repository." }
 
 $configPath = Join-Path $root 'relay.config.json'
@@ -167,6 +168,19 @@ function Invoke-Quiet([string]$exe, [string[]]$arguments) {
         $ErrorActionPreference = $old
     }
     return @{ code = $code; output = (@($out) -join "`n") }
+}
+
+# Hash of a skill folder with normalized line endings (same as install.ps1).
+function Get-SkillHash([string]$dir) {
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $base = (Resolve-Path $dir).Path
+    $lines = Get-ChildItem $base -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+        $rel = $_.FullName.Substring($base.Length).Replace('\', '/')
+        $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
+        "$rel " + [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
+    }
+    return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes(($lines -join "`n")))).Replace('-', '')
 }
 
 # Runs one prompt non-interactively with the tool and model of a role, without
@@ -430,8 +444,27 @@ function Invoke-RelayDoctor {
             elseif ($source -eq 'plugin') { Report 'WARN' "could not check the skills plugin for $p (optional)" }
         }
         if ($source -eq 'vendored') {
-            if (Test-Path (Join-Path $root '.claude/skills/tdd/SKILL.md')) { Report 'ok' 'skills vendored in .claude/skills' }
-            else { Report 'WARN' 'skills enabled but .claude/skills is missing: run install.ps1 again' }
+            $managedPath = Join-Path $root '.claude/skills/.relay-managed.json'
+            if (Test-Path $managedPath) {
+                $managed = (Get-Content $managedPath -Raw -Encoding UTF8 | ConvertFrom-Json).skills.PSObject.Properties
+                $changed = @($managed | Where-Object {
+                    $dir = Join-Path $root ".claude/skills/$($_.Name)"
+                    -not (Test-Path $dir) -or (Get-SkillHash $dir) -ne $_.Value
+                } | ForEach-Object { $_.Name })
+                Report 'ok' "skills vendored in .claude/skills ($(@($managed).Count) managed by relay)"
+                if ($changed.Count -gt 0) { Report 'WARN' "skills changed by hand or missing, install.ps1 will not update them: $($changed -join ', ')" }
+                $userHome = $env:RELAY_USER_HOME
+                if (-not $userHome) { $userHome = $HOME }
+                $places = @((Join-Path $root '.github/skills'), (Join-Path $root '.agents/skills'),
+                            (Join-Path $userHome '.claude/skills'), (Join-Path $userHome '.copilot/skills'), (Join-Path $userHome '.agents/skills'))
+                foreach ($m in $managed) {
+                    foreach ($place in $places) {
+                        if (Test-Path (Join-Path $place "$($m.Name)/SKILL.md")) { Report 'WARN' "skill $($m.Name) also in $place (loads twice or takes precedence)" }
+                    }
+                }
+            } else {
+                Report 'WARN' 'skills enabled but not installed in .claude/skills: run install.ps1 again'
+            }
             foreach ($p in $pluginFound) { Report 'WARN' "skills plugin also installed for ${p}: skills load twice. Uninstall the plugin or set skills.source to plugin" }
         } else {
             foreach ($p in $pluginFound) { Report 'ok' "skills plugin installed for $p" }

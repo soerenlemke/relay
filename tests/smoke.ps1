@@ -87,6 +87,30 @@ Check ($agents.Contains('## Agent skills')) 'skills on: AGENTS.md has the agent 
 Check (Test-Path (Join-Path $repo 'docs/agents/issue-tracker.md')) 'skills on: issue tracker doc for the skills'
 Check (Test-Path (Join-Path $repo '.claude/skills/tdd/SKILL.md')) 'skills vendored: tdd copied to .claude/skills'
 Check (Test-Path (Join-Path $repo '.claude/skills/LICENSE-mattpocock-skills')) 'skills vendored: license copied'
+Check (Test-Path (Join-Path $repo '.claude/skills/.relay-managed.json')) 'skills vendored: managed list written'
+
+# Skills edited or added by hand must survive a reinstall.
+$tddFile = Join-Path $repo '.claude/skills/tdd/SKILL.md'
+[System.IO.File]::AppendAllText($tddFile, "`nMY LOCAL EDIT`n")
+$managedJson = Read-Text (Join-Path $repo '.claude/skills/.relay-managed.json') | ConvertFrom-Json
+$managedJson.skills.PSObject.Properties.Remove('handoff')
+[System.IO.File]::WriteAllText((Join-Path $repo '.claude/skills/.relay-managed.json'), ($managedJson | ConvertTo-Json -Depth 5), $utf8)
+[System.IO.File]::WriteAllText((Join-Path $repo '.claude/skills/handoff/SKILL.md'), "---`nname: handoff`n---`nmy own handoff`n", $utf8)
+$env:RELAY_USER_HOME = Join-Path $tmp 'home'
+New-Item -ItemType Directory -Path (Join-Path $env:RELAY_USER_HOME '.copilot/skills/grilling') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $env:RELAY_USER_HOME '.copilot/skills/grilling/SKILL.md'), "personal`n", $utf8)
+$out = (& (Join-Path $relayRoot 'install.ps1') -Path $repo 6>&1 | ForEach-Object { "$_" }) -join "`n"
+Check ((Read-Text $tddFile).Contains('MY LOCAL EDIT')) 'reinstall keeps a skill edited by hand'
+Check ($out -match 'tdd \(changed by hand') 'reinstall reports the edited skill'
+Check ((Read-Text (Join-Path $repo '.claude/skills/handoff/SKILL.md')).Contains('my own handoff')) 'reinstall keeps a skill relay did not install'
+Check ($out -match 'handoff \(not installed by relay\)') 'reinstall reports the foreign skill'
+Check ($out -match 'grilling also in .*\.copilot') 'reinstall warns about a personal skill with the same name'
+$out = (& (Join-Path $repo 'scripts/relay.ps1') doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+Check ($out -match 'WARN\s+skills changed by hand.*tdd') 'doctor lists skills changed by hand'
+& (Join-Path $relayRoot 'install.ps1') -Path $repo -ForceSkills | Out-Null
+Check (-not (Read-Text $tddFile).Contains('MY LOCAL EDIT')) '-ForceSkills restores the vendored skill'
+Check (-not (Read-Text (Join-Path $repo '.claude/skills/handoff/SKILL.md')).Contains('my own handoff')) '-ForceSkills replaces the foreign skill'
+Remove-Item -Recurse -Force $env:RELAY_USER_HOME
 
 # Second run: config kept, relay block replaced instead of duplicated, own text kept.
 [System.IO.File]::WriteAllText((Join-Path $repo 'AGENTS.md'), "# Mine`n`nKeep me.`n`n" + $agents, $utf8)
@@ -213,10 +237,13 @@ try {
     Write-Host ''
     Write-Host '# skills from plugins'
     $config = Read-Text (Join-Path $repo 'relay.config.json') | ConvertFrom-Json
+    New-Item -ItemType Directory -Path (Join-Path $repo '.claude/skills/own-skill') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $repo '.claude/skills/own-skill/SKILL.md'), "mine`n", $utf8)
     $config.skills.source = 'plugin'
     [System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
     & (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
     Check (-not (Test-Path (Join-Path $repo '.claude/skills/tdd'))) 'plugin source: vendored copies removed'
+    Check (Test-Path (Join-Path $repo '.claude/skills/own-skill/SKILL.md')) 'plugin source: own skill kept'
     $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'ok\s+skills plugin installed for claude') 'plugin source: doctor finds the plugin'
 

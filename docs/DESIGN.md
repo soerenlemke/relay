@@ -24,6 +24,10 @@
   available" hints, relay writes the per-repo docs the skills expect, and every
   step has a fallback. Skills with their own issue-tracker planning flow are
   left out so there is only one process.
+- **relay only touches what it installed.** `.relay-managed.json` records
+  relay's skill folders and their content hash (line endings normalized, so a
+  CRLF checkout counts as unchanged). Foreign or edited skills are kept and
+  reported; `-ForceSkills` overrides.
 - **Every optional part degrades.** No gh: PR link instead of PR. No skills:
   plain agents and PR body. `relay doctor` shows which mode a repo is in.
 - **Windows PowerShell 5.1 compatible.** Company machines often have nothing

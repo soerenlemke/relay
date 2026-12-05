@@ -138,6 +138,21 @@ pwsh -File tests/smoke.ps1           # check, then commit
 `vendor/mattpocock-skills/SOURCE.json` records the upstream commit. Each
 repository gets a `.claude/skills/README-relay.md` with the same information.
 
+### Your own skills are safe
+
+`.claude/skills/.relay-managed.json` lists the skill folders relay installed,
+with a hash of their content. `install.ps1` only replaces or removes a skill
+when relay installed it and nobody changed it since:
+
+- a skill you wrote yourself (same name or not) is never touched
+- a relay skill you edited by hand is kept and reported
+- `-ForceSkills` replaces both with relay's version
+
+`install.ps1` and `relay doctor` also warn when a skill with the same name
+exists in `.github/skills`, `.agents/skills` or your personal skill folders
+(`~/.claude/skills`, `~/.copilot/skills`, `~/.agents/skills`), because it
+would load twice or take precedence.
+
 ### Plugins instead of vendored copies
 
 Set `"source": "plugin"` to use the tools' plugin marketplaces instead.

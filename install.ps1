@@ -7,11 +7,16 @@
 # Running it again updates the managed files (agents, scripts, docs) and keeps
 # relay.config.json, your AGENTS.md content outside the relay block and your
 # own entries in .claude/settings.json.
+#
+# Skills in .claude/skills are only replaced or removed when relay installed
+# them and nobody changed them since. Skills you added or edited yourself are
+# left alone (with a warning); -ForceSkills replaces them anyway.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [string]$Path = (Get-Location).Path,
     [ValidateSet('auto', 'rust', 'dotnet', 'node', 'python', 'generic')]
-    [string]$Preset = 'auto'
+    [string]$Preset = 'auto',
+    [switch]$ForceSkills
 )
 $ErrorActionPreference = 'Stop'
 
@@ -171,33 +176,126 @@ Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
 
 # --- Vendored skills in .claude/skills (managed) ------------------------------
 # Copilot CLI and Claude Code both read project skills from .claude/skills.
+# .relay-managed.json records which skill folders relay installed and a hash
+# of their content, so relay never overwrites or deletes a skill it did not
+# install or that was changed by hand.
+
+# Hash of a skill folder; line endings are normalized so a git checkout with
+# CRLF on Windows counts as unchanged.
+function Get-SkillHash([string]$dir) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $root = (Resolve-Path $dir).Path
+    $lines = Get-ChildItem $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+        $rel = $_.FullName.Substring($root.Length).Replace('\', '/')
+        $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
+        $fileHash = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
+        "$rel $fileHash"
+    }
+    return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes(($lines -join "`n")))).Replace('-', '')
+}
 
 $skillsTarget = Join-Path $target '.claude/skills'
+$managedPath = Join-Path $skillsTarget '.relay-managed.json'
+$managed = [ordered]@{}
+if (Test-Path $managedPath) {
+    $json = [System.IO.File]::ReadAllText($managedPath, $utf8) | ConvertFrom-Json
+    foreach ($prop in $json.skills.PSObject.Properties) { $managed[$prop.Name] = [string]$prop.Value }
+}
+$skipped = @()
+
+function Save-Managed {
+    if ($managed.Count -eq 0) {
+        if (Test-Path $managedPath) { Remove-Item -Force $managedPath }
+        return
+    }
+    $obj = [pscustomobject][ordered]@{
+        note   = 'Skill folders installed by relay with the hash of their content. Do not edit.'
+        commit = $vendor.commit
+        skills = [pscustomobject]$managed
+    }
+    Write-File '.claude/skills/.relay-managed.json' (($obj | ConvertTo-Json -Depth 5) + "`n")
+}
+
 if ($vendor) {
+    $vendorHashes = @{}
+    foreach ($name in @($vendor.skills)) {
+        $from = Join-Path $vendorDir "skills/$name"
+        if (Test-Path $from) { $vendorHashes[$name] = Get-SkillHash $from }
+    }
+
     if ($skillsOn -and $skillsSource -eq 'vendored') {
-        foreach ($name in @($vendor.skills)) {
-            $from = Join-Path $vendorDir "skills/$name"
-            if (-not (Test-Path $from)) { continue }
+        if (-not (Test-Path $skillsTarget)) { New-Item -ItemType Directory -Path $skillsTarget -Force | Out-Null }
+        foreach ($name in $vendorHashes.Keys | Sort-Object) {
             $dest = Join-Path $skillsTarget $name
-            if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-            if (-not (Test-Path $skillsTarget)) { New-Item -ItemType Directory -Path $skillsTarget -Force | Out-Null }
-            Copy-Item -Recurse $from $dest
+            if (Test-Path $dest) {
+                $current = Get-SkillHash $dest
+                $ours = $managed.Contains($name) -and $managed[$name] -eq $current
+                $sameAsVendor = $current -eq $vendorHashes[$name]
+                if (-not ($ours -or $sameAsVendor -or $ForceSkills)) {
+                    if ($managed.Contains($name)) { $why = 'changed by hand since relay installed it' }
+                    else { $why = 'not installed by relay' }
+                    $skipped += "$name ($why)"
+                    continue
+                }
+                Remove-Item -Recurse -Force $dest
+            }
+            Copy-Item -Recurse (Join-Path $vendorDir "skills/$name") $dest
+            $managed[$name] = $vendorHashes[$name]
         }
         Copy-Item (Join-Path $vendorDir 'LICENSE') (Join-Path $skillsTarget 'LICENSE-mattpocock-skills') -Force
-        $note = "# Skills`n`nThe skills in this folder are copied from $($vendor.source) " +
+        $note = "# Skills`n`nSkills listed in .relay-managed.json are copied from $($vendor.source) " +
                 "(commit $($vendor.commit), $($vendor.date)) by relay and are MIT licensed, " +
-                "see LICENSE-mattpocock-skills. Managed by relay: install.ps1 overwrites them. " +
+                "see LICENSE-mattpocock-skills. install.ps1 updates them only while they are unchanged; " +
+                "your own skills in this folder are never touched. " +
                 "Update relay's vendored copy with update-skills.ps1, then run install.ps1 again.`n"
         Write-File '.claude/skills/README-relay.md' $note
-        Write-Host "  copied $(@($vendor.skills).Count) skills to .claude/skills (commit $($vendor.commit.Substring(0, 7)))"
+        Save-Managed
+        Write-Host "  skills from commit $($vendor.commit.Substring(0, 7)) in .claude/skills"
     } else {
-        # Remove copies relay made earlier, so no skill is loaded twice.
-        foreach ($name in @($vendor.skills)) {
+        # Remove only what relay installed and nobody changed.
+        foreach ($name in @($managed.Keys)) {
             $dest = Join-Path $skillsTarget $name
-            if (Test-Path (Join-Path $dest 'SKILL.md')) { Remove-Item -Recurse -Force $dest; Write-Host "  removed .claude/skills/$name" }
+            if (-not (Test-Path $dest)) { $managed.Remove($name); continue }
+            if ((Get-SkillHash $dest) -eq $managed[$name] -or $ForceSkills) {
+                Remove-Item -Recurse -Force $dest
+                $managed.Remove($name)
+                Write-Host "  removed .claude/skills/$name"
+            } else {
+                $skipped += "$name (changed by hand, kept)"
+            }
         }
-        foreach ($f in @('LICENSE-mattpocock-skills', 'README-relay.md')) {
-            if (Test-Path (Join-Path $skillsTarget $f)) { Remove-Item -Force (Join-Path $skillsTarget $f) }
+        Save-Managed
+        if ($managed.Count -eq 0) {
+            foreach ($f in @('LICENSE-mattpocock-skills', 'README-relay.md')) {
+                if (Test-Path (Join-Path $skillsTarget $f)) { Remove-Item -Force (Join-Path $skillsTarget $f) }
+            }
+        }
+    }
+
+    if ($skipped.Count -gt 0) {
+        Write-Host ""
+        Write-Host "Skills left untouched (run with -ForceSkills to replace them):"
+        foreach ($item in $skipped) { Write-Host "  $item" }
+    }
+
+    # The same skill in another location loads twice or shadows relay's copy.
+    if ($skillsOn -and $skillsSource -eq 'vendored') {
+        $userHome = $env:RELAY_USER_HOME
+        if (-not $userHome) { $userHome = $HOME }
+        $places = @(
+            (Join-Path $target '.github/skills'), (Join-Path $target '.agents/skills'),
+            (Join-Path $userHome '.claude/skills'), (Join-Path $userHome '.copilot/skills'), (Join-Path $userHome '.agents/skills')
+        )
+        $dupes = @()
+        foreach ($name in $vendorHashes.Keys | Sort-Object) {
+            foreach ($place in $places) {
+                if (Test-Path (Join-Path $place "$name/SKILL.md")) { $dupes += "$name also in $place" }
+            }
+        }
+        if ($dupes.Count -gt 0) {
+            Write-Host ""
+            Write-Host "Skills that exist more than once (they may load twice or take precedence):"
+            foreach ($d in $dupes) { Write-Host "  $d" }
         }
     }
 }
