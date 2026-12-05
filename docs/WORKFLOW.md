@@ -36,11 +36,14 @@ For the next open task of spec 001:
    `feature/001-...-taskN` is created from the latest main, and the build agent
    starts working right away. Type `/exit` when it is done.
 2. **review**: the review agent runs format, lint and tests itself, checks the
-   diff against the spec and gives a verdict. Type `/exit` when you have read it.
+   diff against the spec and gives a verdict. Type `/exit` when you have read it;
+   the agents end with a "Next:" line that says this too.
 3. **your choice**:
    - `s` commit, push, open a pull request, merge, remove the worktree
-   - `f` resume the build agent: paste the review feedback, then the review
-     agent checks again
+   - `f` relay hands the review's "Feedback for the build agent" to a new
+     build session (via `.relay/feedback.md`, never committed), then the
+     review agent checks again. If the feedback cannot be saved, relay resumes
+     the build agent and asks you to paste it.
    - `q` stop; resume later with `.\scripts\relay.ps1 run 001`
 4. With skills enabled, relay offers a retrospective (`retro` skill).
 5. relay asks whether to continue with the next task.

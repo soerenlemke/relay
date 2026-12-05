@@ -184,7 +184,7 @@ try {
     Write-Host '# review'
     & $relay review 001 -Task 1 | Out-Null
     $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
-    Check ($line -like 'claude|review|False|Review task 1 of docs/specs/001-demo.md|*') 'review runs via claude as configured'
+    Check ($line -like 'claude|review|False|Review task 1 of docs/specs/001-demo.md.|*') 'review runs via claude as configured'
     Check ($line -like '*--model sonnet*') 'review uses the configured model'
     Check ($line -like "*|$worktree|*") 'review runs inside the worktree'
 
@@ -219,7 +219,24 @@ try {
     Check (@($tools | Where-Object { $_.toolSession -eq 'cp1' }).Count -ge 1) 'logging: copilot camelCase payload parsed'
     Check ((Read-Text (Join-Path $repo '.gitignore')) -match '/\.relay/') 'install: logs ignored by git'
 
-    # --- ship -----------------------------------------------------------------
+    # --- run: feedback round ---------------------------------------------------
+    Write-Host ''
+    Write-Host '# run, feedback'
+    $psExe = (Get-Process -Id $PID).Path
+    $out = ("f`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $log = @(Get-Content $env:RELAY_STUB_LOG)
+    Check (@($log | Where-Object { $_ -like "claude||True|Copy the 'Feedback for the build agent'*--continue*" }).Count -eq 1) 'f: review session asked to save its feedback'
+    Check (@($log | Where-Object { $_ -like 'copilot|build|False|Apply the review feedback in .relay/feedback.md to task 1*' }).Count -eq 1) 'f: build agent started with the feedback'
+    Check (-not (Test-Path (Join-Path $worktree '.relay/feedback.md'))) 'f: feedback file removed after the build session'
+    Check (@($log | Where-Object { $_ -like '*Review task 1 of docs/specs/001-demo.md.*type /exit, then choose s*' }).Count -ge 1) 'run: review told to show the next step'
+    Check ($out -match 'Stopped\. Resume with') 'run: q stops the loop'
+
+    $env:RELAY_STUB_NO_FEEDBACK = '1'
+    $out = ("f`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Remove-Item env:RELAY_STUB_NO_FEEDBACK
+    Check ($out -match 'Paste the .Feedback for the build agent') 'f without saved feedback: asks to paste it'
+
+        # --- ship -----------------------------------------------------------------
     Write-Host ''
     Write-Host '# ship'
     $out = & $relay ship 001 -Task 1 -Yes 6>&1 | ForEach-Object { "$_" }
@@ -247,6 +264,13 @@ try {
     Check ($out -match 'ok\s+skills vendored') 'doctor finds the vendored skills'
     Check ($out -match 'WARN\s+skills plugin also installed for claude') 'doctor warns when skills would load twice'
     Check ($out -match 'Ready\.') 'doctor: nothing required missing'
+    Check (-not ($out -match 'cannot load skills')) 'doctor: claude agents may load skills'
+    $reviewAgentPath = Join-Path $repo '.claude/agents/review.md'
+    $reviewAgentText = Read-Text $reviewAgentPath
+    [System.IO.File]::WriteAllText($reviewAgentPath, $reviewAgentText.Replace(', Skill', ''), $utf8)
+    $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'WARN\s+claude agents cannot load skills.*review') 'doctor warns when a claude agent has no Skill tool'
+    [System.IO.File]::WriteAllText($reviewAgentPath, $reviewAgentText, $utf8)
 
     # --- task 2: logged-in gh, PR body from the pr skill, merge and clean up --
     Write-Host ''

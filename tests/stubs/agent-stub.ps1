@@ -26,6 +26,14 @@ $resume = $cliArgs -contains '--continue'
 
 Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$($cliArgs -join ' ')"
 
+# One-shot job: save the review feedback.
+if ($oneShot -and $prompt -match 'to (\.relay/feedback\.md)') {
+    if ($env:RELAY_STUB_NO_FEEDBACK -ne '1') {
+        [System.IO.File]::WriteAllText((Join-Path (Get-Location) $Matches[1]), "Fix the stub.`n", (New-Object System.Text.UTF8Encoding $false))
+    }
+    exit 0
+}
+
 # One-shot job: write the PR body file named in the prompt.
 if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
     $bodyPath = Join-Path (Get-Location) $Matches[1]
@@ -74,7 +82,7 @@ if ($role -eq 'research') {
     [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'docs/specs/001-demo.md'), $spec, $utf8)
 }
 
-if ($role -eq 'build' -and -not $resume -and $prompt -match 'Implement task (\d+) of (\S+)') {
+if ($role -eq 'build' -and -not $resume -and $prompt -match 'Implement task (\d+) of (\S+?\.md)') {
     $task = $Matches[1]
     $specPath = Join-Path (Get-Location) $Matches[2]
     $text = [System.IO.File]::ReadAllText($specPath, $utf8)

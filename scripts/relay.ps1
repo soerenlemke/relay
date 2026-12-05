@@ -61,6 +61,7 @@ $logDir = $null
 # Spec and task of the current command, used to name log sessions.
 $script:ctxSpec = ''
 $script:ctxTask = 0
+$script:inRun = $false
 
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
@@ -286,7 +287,7 @@ function Get-SkillHash([string]$dir) {
 
 # Runs one prompt non-interactively with the tool and model of a role, without
 # a relay agent persona. Used for small jobs such as writing a PR body.
-function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [string]$label = 'once') {
+function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [string]$label = 'once', [bool]$resume = $false) {
     $cfg = $config.roles.$role
     $model = $cfg.model
     if ($cfg.provider -eq 'copilot') {
@@ -299,7 +300,9 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         $exe = 'claude'
     }
-    $agentLog = Start-AgentLog $label $role $workdir
+    # Continue the last session in this folder, e.g. to reuse a review.
+    if ($resume) { $cliArgs = @('--continue') + $cliArgs }
+    $agentLog = Start-AgentLog $label $role $workdir $resume
     $cliArgs += @(Get-TranscriptArgs $agentLog $cfg.provider)
     $result = $null
     Push-Location $workdir
@@ -332,6 +335,45 @@ function New-PrBody([string]$worktree, [string]$specName, [int]$task) {
 # Commands
 # ---------------------------------------------------------------------------
 
+# Asks the review agent (its last session in the worktree) to copy the feedback
+# part of its review to .relay/feedback.md. Returns the path, or '' if there
+# is none (then the human pastes the feedback by hand).
+function Save-ReviewFeedback([string]$worktree) {
+    $relative = '.relay/feedback.md'
+    $file = Join-Path $worktree $relative
+    if (Test-Path $file) { Remove-Item -Force $file }
+    $dir = Split-Path $file -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Write-Host "Handing the review feedback to the build agent..."
+    $prompt = "Copy the 'Feedback for the build agent' part of your last review, unchanged, to $relative. " +
+              "If the review has no such part, write nothing. Do not change any other file."
+    $result = Invoke-AgentOnce 'review' $worktree $prompt 'feedback' $true
+    if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
+    Write-Host "Could not save the feedback (exit code $($result.code))."
+    return ''
+}
+
+# Starts a build session that applies the saved review feedback, then removes
+# the file so it is never committed.
+function Invoke-RelayFeedback([string]$spec, [int]$task, [string]$file) {
+    $script:ctxSpec = $spec; $script:ctxTask = $task
+    $specFile = Get-SpecFile $spec
+    $worktree = Get-Worktree $spec $task
+    $prompt = "Apply the review feedback in .relay/feedback.md to task $task of docs/specs/$($specFile.Name). " +
+              "The earlier work is already in this worktree (see git diff)." + (Get-RunHint 'build')
+    try { Invoke-Agent 'build' $worktree $prompt $false } finally {
+        if (Test-Path $file) { Remove-Item -Force $file }
+    }
+}
+
+# In 'run', tells the agent what the human does next, so it shows up at the
+# end of the session and not only before it.
+function Get-RunHint([string]$role) {
+    if (-not $script:inRun) { return '' }
+    if ($role -eq 'build') { return " When you are done, end with: 'Next: type /exit to start the review.'" }
+    return " End your answer with this line: 'Next: type /exit, then choose s (ship), f (send this feedback to the build agent) or q (quit).'"
+}
+
 function Invoke-RelayResearch {
     Invoke-Agent 'research' $root $Target $false
     Write-Host ""
@@ -347,7 +389,8 @@ function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
 
     if ($resume) {
         if (-not (Test-Path $worktree)) { throw "No worktree $worktree." }
-        Write-Host "Paste the review feedback into the build agent."
+        Write-Host ""
+        Write-Host ">>> Paste the 'Feedback for the build agent' part of the review into the build agent. <<<"
         Invoke-Agent 'build' $worktree '' $true
         return
     }
@@ -372,7 +415,7 @@ function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
         if ($LASTEXITCODE -ne 0) { throw "git worktree add failed." }
     }
 
-    Invoke-Agent 'build' $worktree "Implement task $task of docs/specs/$($specFile.Name)" $false
+    Invoke-Agent 'build' $worktree ("Implement task $task of docs/specs/$($specFile.Name)." + (Get-RunHint 'build')) $false
 }
 
 function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
@@ -381,9 +424,9 @@ function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
     $worktree = Get-Worktree $spec $task
     if (-not (Test-Path $worktree)) { throw "No worktree $worktree. Run build first." }
     if ($resume) {
-        Invoke-Agent 'review' $worktree 'The build agent applied the feedback. Check again.' $true
+        Invoke-Agent 'review' $worktree ('The build agent applied the feedback. Check again.' + (Get-RunHint 'review')) $true
     } else {
-        Invoke-Agent 'review' $worktree "Review task $task of docs/specs/$($specFile.Name)" $false
+        Invoke-Agent 'review' $worktree ("Review task $task of docs/specs/$($specFile.Name)." + (Get-RunHint 'review')) $false
     }
 }
 
@@ -410,6 +453,9 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
         $current = (git branch --show-current).Trim()
         if ($current -ne $branch) { throw "Worktree is on '$current', expected '$branch'." }
 
+        # relay's own scratch files never go into a commit.
+        $scratch = Join-Path (Get-Location) '.relay/feedback.md'
+        if (Test-Path $scratch) { Remove-Item -Force $scratch }
         Write-Host ""
         git status --short
         Write-Host ""
@@ -592,6 +638,18 @@ function Invoke-RelayDoctor {
         Report 'info' 'skills disabled in relay.config.json'
     }
 
+    if ($skillsOn) {
+        # Claude agents with a tool list need the Skill tool to load skills.
+        $blocked = @()
+        foreach ($agentRole in @('research', 'build', 'review')) {
+            $agentFile = Join-Path $root ".claude/agents/$agentRole.md"
+            if (-not (Test-Path $agentFile)) { continue }
+            $toolsLine = Get-Content $agentFile -Encoding UTF8 | Where-Object { $_ -match '^tools:' } | Select-Object -First 1
+            if ($toolsLine -and $toolsLine -notmatch '\bSkill\b') { $blocked += $agentRole }
+        }
+        if ($blocked.Count -gt 0) { Report 'WARN' "claude agents cannot load skills (no Skill tool): $($blocked -join ', '). Run install.ps1 again" }
+    }
+
     if ($logOn) { Report 'info' 'logging on: sessions and skills in .relay/logs (relay.ps1 log)' }
     else { Report 'info' 'logging off: add -Log to a command or set logging.enabled' }
 
@@ -658,6 +716,7 @@ function Invoke-RelayLog([int]$last) {
 }
 
 function Invoke-RelayRun([string]$spec, [int]$task) {
+    $script:inRun = $true
     if ($task -eq 0) { $task = Get-NextTask $spec }
     if ($task -eq 0) { Write-Host "All tasks of spec $spec are done."; return }
 
@@ -673,12 +732,14 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
         $shipped = $false
         while (-not $shipped) {
             Write-Host ""
-            $choice = Read-Host "[s] ship (commit, PR, merge)  [f] feedback to build agent  [q] quit"
+            $choice = Read-Host "[s] ship (commit, PR, merge)  [f] send review feedback to build agent  [q] quit"
             if ($choice -eq 's') {
                 Invoke-RelayShip $spec $task $true $true
                 $shipped = $true
             } elseif ($choice -eq 'f') {
-                Invoke-RelayBuild $spec $task $true
+                $feedback = Save-ReviewFeedback (Get-Worktree $spec $task)
+                if ($feedback) { Invoke-RelayFeedback $spec $task $feedback }
+                else { Invoke-RelayBuild $spec $task $true }
                 Invoke-RelayReview $spec $task $true
             } elseif ($choice -eq 'q') {
                 Write-Host "Stopped. Resume with: .\scripts\relay.ps1 run $spec -Task $task"

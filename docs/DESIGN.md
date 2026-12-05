@@ -56,6 +56,7 @@
 - [ ] Test on a .NET repository with Copilot only (GitHub Enterprise)
 - [x] `relay status`: show specs, open tasks, worktrees
 - [x] `relay doctor` and optional skills (mattpocock/skills)
+- [x] `f` hands the review feedback to the build agent automatically
 - [x] Optional logging: tool calls and skills per session (`-Log`, `relay log`)
 - [ ] Bitbucket / GitLab support for `ship`
 - [ ] Cross-platform CLI (single binary) instead of PowerShell
