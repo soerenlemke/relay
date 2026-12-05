@@ -10,12 +10,17 @@ definitions, a spec template, an `AGENTS.md` block and one PowerShell script.
 No service, no extra license, nothing to host. Everything is readable and
 auditable.
 
-```
-research  ->  build  ->  review  ->  ship
-(strong       (cheap      (strong     (commit, PR,
- model)        model,      model)      merge)
-               own git
-               worktree)
+```mermaid
+flowchart LR
+    Q([Your question]) --> R[Research<br/><i>strong model</i>]
+    R --> S{{Spec with small tasks}}
+    S -->|you approve| B[Build one task<br/><i>cheap model, own worktree</i>]
+    B --> V[Review<br/><i>strong model, runs the checks</i>]
+    V --> C{You decide}
+    C -->|f: feedback| B
+    C -->|s: ship| P[Commit, PR, merge<br/><i>done by relay, not the agent</i>]
+    P -->|next task| B
+    C -->|q: later| X([Stop])
 ```
 
 - **Research** writes a spec with small, precise tasks.
