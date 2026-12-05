@@ -360,7 +360,9 @@ function Invoke-RelayFeedback([string]$spec, [int]$task, [string]$file) {
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $prompt = "Apply the review feedback in .relay/feedback.md to task $task of docs/specs/$($specFile.Name). " +
-              "The earlier work is already in this worktree (see git diff)." + (Get-RunHint 'build')
+              "The earlier work is already in this worktree (see git diff and git status)." +
+              $(if ($skillsOn) { " Use the tdd skill for the fixes: a failing test first for each one." } else { '' }) +
+              (Get-RunHint 'build')
     try { Invoke-Agent 'build' $worktree $prompt $false } finally {
         if (Test-Path $file) { Remove-Item -Force $file }
     }
