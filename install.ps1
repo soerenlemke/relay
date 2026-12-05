@@ -142,7 +142,8 @@ if ($settings -and $settings.permissions) {
 $mergedAllow = @($oldAllow + $allow | Select-Object -Unique)
 $mergedDeny  = @($oldDeny + $deny | Select-Object -Unique)
 if (-not $settings) { $settings = New-Object PSObject }
-$permissions = New-Object PSObject -Property @{ allow = $mergedAllow; deny = $mergedDeny }
+# Ordered, so repeated installs do not reorder the file.
+$permissions = [pscustomobject][ordered]@{ allow = $mergedAllow; deny = $mergedDeny }
 $settings | Add-Member -NotePropertyName permissions -NotePropertyValue $permissions -Force
 Write-File '.claude/settings.json' (($settings | ConvertTo-Json -Depth 10) + "`n")
 
