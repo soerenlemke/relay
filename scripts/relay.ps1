@@ -175,10 +175,15 @@ function Get-SkillHash([string]$dir) {
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $base = (Resolve-Path $dir).Path
-    $lines = Get-ChildItem $base -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
-        $rel = $_.FullName.Substring($base.Length).Replace('\', '/')
-        $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
-        "$rel " + [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
+    # Relative paths with '/' sorted ordinally: culture-aware sorting differs
+    # between Windows and Linux (Windows ignores hyphens) and would change the hash.
+    $rels = [string[]]@(Get-ChildItem $base -Recurse -File -Force | ForEach-Object {
+        $_.FullName.Substring($base.Length).Replace('\', '/')
+    })
+    [Array]::Sort($rels, [StringComparer]::Ordinal)
+    $lines = $rels | ForEach-Object {
+        $text = [System.IO.File]::ReadAllText((Join-Path $base $_)) -replace "`r`n", "`n"
+        "$_ " + [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
     }
     return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes(($lines -join "`n")))).Replace('-', '')
 }
@@ -446,13 +451,19 @@ function Invoke-RelayDoctor {
         if ($source -eq 'vendored') {
             $managedPath = Join-Path $root '.claude/skills/.relay-managed.json'
             if (Test-Path $managedPath) {
-                $managed = (Get-Content $managedPath -Raw -Encoding UTF8 | ConvertFrom-Json).skills.PSObject.Properties
-                $changed = @($managed | Where-Object {
-                    $dir = Join-Path $root ".claude/skills/$($_.Name)"
-                    -not (Test-Path $dir) -or (Get-SkillHash $dir) -ne $_.Value
-                } | ForEach-Object { $_.Name })
+                $manifest = Get-Content $managedPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $managed = $manifest.skills.PSObject.Properties
                 Report 'ok' "skills vendored in .claude/skills ($(@($managed).Count) managed by relay)"
-                if ($changed.Count -gt 0) { Report 'WARN' "skills changed by hand or missing, install.ps1 will not update them: $($changed -join ', ')" }
+                if ([int]$manifest.hashVersion -lt 2) {
+                    # Hashes from older relay versions depended on the platform's sort order.
+                    Report 'WARN' 'skill list from an older relay version: run install.ps1 again to refresh it'
+                } else {
+                    $changed = @($managed | Where-Object {
+                        $dir = Join-Path $root ".claude/skills/$($_.Name)"
+                        -not (Test-Path $dir) -or (Get-SkillHash $dir) -ne $_.Value
+                    } | ForEach-Object { $_.Name })
+                    if ($changed.Count -gt 0) { Report 'WARN' "skills changed by hand or missing, install.ps1 will not update them: $($changed -join ', ')" }
+                }
                 $userHome = $env:RELAY_USER_HOME
                 if (-not $userHome) { $userHome = $HOME }
                 $places = @((Join-Path $root '.github/skills'), (Join-Path $root '.agents/skills'),

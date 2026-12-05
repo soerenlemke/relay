@@ -89,6 +89,15 @@ Check (Test-Path (Join-Path $repo '.claude/skills/tdd/SKILL.md')) 'skills vendor
 Check (Test-Path (Join-Path $repo '.claude/skills/LICENSE-mattpocock-skills')) 'skills vendored: license copied'
 Check (Test-Path (Join-Path $repo '.claude/skills/.relay-managed.json')) 'skills vendored: managed list written'
 
+# The hash must not depend on culture-aware sorting (Windows ignores hyphens,
+# which reorders SKILL-MECHANICS.md and SKILL.md in writing-for-agents).
+$oldCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+[System.Threading.Thread]::CurrentThread.CurrentCulture = 'de-DE'
+try {
+    $out = (& (Join-Path $repo 'scripts/relay.ps1') doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+} finally { [System.Threading.Thread]::CurrentThread.CurrentCulture = $oldCulture }
+Check (-not ($out -match 'changed by hand')) 'fresh install: no skill counts as changed (any culture)'
+
 # Skills edited or added by hand must survive a reinstall.
 $tddFile = Join-Path $repo '.claude/skills/tdd/SKILL.md'
 [System.IO.File]::AppendAllText($tddFile, "`nMY LOCAL EDIT`n")

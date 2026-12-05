@@ -185,11 +185,15 @@ Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
 function Get-SkillHash([string]$dir) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $root = (Resolve-Path $dir).Path
-    $lines = Get-ChildItem $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
-        $rel = $_.FullName.Substring($root.Length).Replace('\', '/')
-        $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
-        $fileHash = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
-        "$rel $fileHash"
+    # Relative paths with '/' sorted ordinally: culture-aware sorting differs
+    # between Windows and Linux (Windows ignores hyphens) and would change the hash.
+    $rels = [string[]]@(Get-ChildItem $root -Recurse -File -Force | ForEach-Object {
+        $_.FullName.Substring($root.Length).Replace('\', '/')
+    })
+    [Array]::Sort($rels, [StringComparer]::Ordinal)
+    $lines = $rels | ForEach-Object {
+        $text = [System.IO.File]::ReadAllText((Join-Path $root $_)) -replace "`r`n", "`n"
+        "$_ " + [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '')
     }
     return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes(($lines -join "`n")))).Replace('-', '')
 }
@@ -209,8 +213,9 @@ function Save-Managed {
         return
     }
     $obj = [pscustomobject][ordered]@{
-        note   = 'Skill folders installed by relay with the hash of their content. Do not edit.'
-        commit = $vendor.commit
+        note        = 'Skill folders installed by relay with the hash of their content. Do not edit.'
+        hashVersion = 2
+        commit      = $vendor.commit
         skills = [pscustomobject]$managed
     }
     Write-File '.claude/skills/.relay-managed.json' (($obj | ConvertTo-Json -Depth 5) + "`n")
