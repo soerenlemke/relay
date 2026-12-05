@@ -39,6 +39,12 @@ One task = one worktree = one branch = one pull request.
 - [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli)
   and/or [Claude Code](https://code.claude.com)
 - Optional: [GitHub CLI](https://cli.github.com) for pull requests and merging
+- Optional: [mattpocock/skills](https://github.com/mattpocock/skills) for
+  test-first building, deeper reviews, PR bodies and retrospectives
+
+Run `.\scripts\relay.ps1 doctor` in a repository to see what works and what
+is missing. Everything marked optional can be absent: relay falls back to a
+simpler behaviour.
 
 ## Install into a repository
 
@@ -71,6 +77,11 @@ Running `install.ps1` again updates the managed files and keeps your config.
     "research": { "provider": "copilot", "model": "auto" },
     "build":    { "provider": "copilot", "model": "auto" },
     "review":   { "provider": "copilot", "model": "auto" }
+  },
+  "skills": {
+    "enabled": true,
+    "prBody": true,
+    "retroCommand": { "claude": "/mattpocock-skills:retro", "copilot": "/retro" }
   }
 }
 ```
@@ -84,15 +95,54 @@ Running `install.ps1` again updates the managed files and keeps your config.
 - `env`: extra environment variables; `{root}` is the repository root. The
   Rust preset uses it to share one build cache across all worktrees.
 
-After changing `commands` or Claude models, run `install.ps1` again so
-`AGENTS.md` and the agent files pick it up.
+- `skills`: see [Skills](#skills-optional).
+
+After changing `commands`, Claude models or `skills`, run `install.ps1` again
+so `AGENTS.md` and the agent files pick it up.
+
+## Skills (optional)
+
+relay works without skills. With
+[mattpocock/skills](https://github.com/mattpocock/skills) installed, each role
+gets better at its job:
+
+| Role / step | Skills | Effect |
+|-------------|--------|--------|
+| research | `grilling`, `research`, `domain-modeling`, `codebase-design` | interviews you until the design is clear, cites primary sources, keeps `GLOSSARY.md` and ADRs |
+| build | `tdd`, `codebase-design`, `diagnosing-bugs` | red-green-refactor through the seams named in the spec |
+| review | `code-review` | Standards and Spec review in parallel sub-agents |
+| ship | `pr` | PR body with summary, evidence and merge risk |
+| after a task | `retro` | suggests improvements to the agent setup |
+
+Install once per machine, for the tools you use:
+
+```powershell
+# GitHub Copilot
+copilot plugin marketplace add mattpocock/skills
+copilot plugin install mattpocock-skills@mattpocock
+# Claude Code
+claude plugin install mattpocock-skills@claude-plugins-official
+```
+
+With `skills.enabled`, `install.ps1` adds the skill hints to the agents and
+writes `docs/agents/issue-tracker.md` and `docs/agents/domain.md`, so the
+skills treat relay's spec files as the issue tracker. You do not need
+`/setup-matt-pocock-skills`. relay deliberately does not use the skills that
+bring their own planning flow through an issue tracker (`to-spec`,
+`to-tickets`, `implement`, `implement-spec`, `triage`, `wayfinder`).
+
+If a skill is missing, agents continue without it. If writing the PR body
+fails, `ship` uses a plain body. Set `skills.enabled` to `false` to turn all of
+it off, for example where plugins are not allowed.
 
 ## Usage
 
 ```powershell
+.\scripts\relay.ps1 doctor                              # check the setup
 .\scripts\relay.ps1 research "What do you want to build?"
 # read and approve the spec, commit and push
-.\scripts\relay.ps1 run 001
+.\scripts\relay.ps1 run 001                             # build, review, ship task by task
+.\scripts\relay.ps1 status                              # specs, progress, open worktrees
 ```
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
@@ -107,6 +157,7 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 | `.claude/agents/{research,build,review}.md` | yes |
 | `.claude/settings.json` | relay entries are merged in, yours are kept |
 | `docs/specs/_TEMPLATE.md`, `docs/RELAY.md` | yes |
+| `docs/agents/issue-tracker.md`, `docs/agents/domain.md` (skills on) | yes |
 | `scripts/relay.ps1` | yes |
 
 ## Development

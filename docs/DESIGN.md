@@ -16,6 +16,13 @@
   acceptance criteria in its PR.
 - **Review is separate from build.** A stronger model checks the cheap model's
   work and drafts feedback; the human decides.
+- **Skills are an optional layer.** mattpocock/skills are installed with each
+  tool's own plugin mechanism, not copied. Agents get "use if available"
+  hints, relay writes the per-repo docs the skills expect, and every step has
+  a fallback. Skills with their own issue-tracker planning flow are left out
+  so there is only one process.
+- **Every optional part degrades.** No gh: PR link instead of PR. No skills:
+  plain agents and PR body. `relay doctor` shows which mode a repo is in.
 - **Windows PowerShell 5.1 compatible.** Company machines often have nothing
   newer. Scripts are ASCII-only, files are written as UTF-8 without BOM.
 
@@ -27,11 +34,16 @@
   session was used in between, the wrong one may be resumed.
 - Copilot Free only offers automatic model selection.
 - Web search for research may be blocked behind corporate proxies.
+- The slash command for user-invoked skills (`retro`) differs between tools
+  and plugin versions; it is configurable in `skills.retroCommand`.
+- Plugin marketplaces on github.com may be blocked in companies; then set
+  `skills.enabled` to `false` or install the skills from an internal mirror.
 
 ## Roadmap
 
 - [ ] Test on a .NET repository with Copilot only (GitHub Enterprise)
-- [ ] `relay status`: show specs, open tasks, worktrees
+- [x] `relay status`: show specs, open tasks, worktrees
+- [x] `relay doctor` and optional skills (mattpocock/skills)
 - [ ] Bitbucket / GitLab support for `ship`
 - [ ] Cross-platform CLI (single binary) instead of PowerShell
 - [ ] Org-wide rollout via `.github-private` agents

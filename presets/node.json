@@ -27,5 +27,13 @@
       "provider": "copilot",
       "model": "auto"
     }
+  },
+  "skills": {
+    "enabled": true,
+    "prBody": true,
+    "retroCommand": {
+      "claude": "/mattpocock-skills:retro",
+      "copilot": "/retro"
+    }
   }
 }

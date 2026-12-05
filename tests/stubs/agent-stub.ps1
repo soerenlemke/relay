@@ -4,19 +4,34 @@
 param([string]$Tool)
 $cliArgs = $args
 
+# "plugin list": report the skills plugin when the test says it is installed.
+if ($cliArgs.Count -ge 2 -and $cliArgs[0] -eq 'plugin' -and $cliArgs[1] -eq 'list') {
+    if ($env:RELAY_STUB_SKILLS -eq '1') { Write-Output 'mattpocock-skills@mattpocock (enabled)' }
+    exit 0
+}
+
 $role = ''
 $prompt = ''
+$oneShot = $false
 for ($i = 0; $i -lt $cliArgs.Count; $i++) {
     $a = [string]$cliArgs[$i]
     if ($a -match '^--agent=(.+)$') { $role = $Matches[1] }
     elseif ($a -eq '--agent') { $role = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-i') { $prompt = [string]$cliArgs[$i + 1]; $i++ }
+    elseif ($a -eq '-p') { $prompt = [string]$cliArgs[$i + 1]; $oneShot = $true; $i++ }
     elseif ($a -eq '--model' -or $a -eq '--permission-mode') { $i++ }
     elseif (-not $a.StartsWith('-')) { $prompt = $a }
 }
 $resume = $cliArgs -contains '--continue'
 
 Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$($cliArgs -join ' ')"
+
+# One-shot job: write the PR body file named in the prompt.
+if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
+    $bodyPath = Join-Path (Get-Location) $Matches[1]
+    [System.IO.File]::WriteAllText($bodyPath, "## Summary`n`nstub body`n", (New-Object System.Text.UTF8Encoding $false))
+    exit 0
+}
 
 $utf8 = New-Object System.Text.UTF8Encoding $false
 

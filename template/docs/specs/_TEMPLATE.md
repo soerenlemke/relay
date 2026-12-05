@@ -25,6 +25,7 @@ Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it.
 
 - **Files:** `path/to/file` (modify), `path/to/new_file` (create)
 - **Do:** <precise description of the change>
+- **Tests at:** <the public interface (seam) the tests go through>
 - **Acceptance:**
   - [ ] <command that must pass, e.g. a filtered test run>
   - [ ] <observable behavior>
@@ -33,6 +34,7 @@ Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it.
 
 - **Files:**
 - **Do:**
+- **Tests at:**
 - **Acceptance:**
 
 ## Open questions

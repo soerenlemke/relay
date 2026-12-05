@@ -42,10 +42,19 @@ For the next open task of spec 001:
    - `f` resume the build agent: paste the review feedback, then the review
      agent checks again
    - `q` stop; resume later with `.\scripts\relay.ps1 run 001`
-4. relay asks whether to continue with the next task.
+4. With skills enabled, relay offers a retrospective (`retro` skill).
+5. relay asks whether to continue with the next task.
 
 Read the diff yourself before pressing `s`, for example by adding the worktree
 folder to your editor and opening its git panel.
+
+## Overview and checks
+
+```powershell
+.\scripts\relay.ps1 status    # specs, tasks done, next task, open worktrees
+.\scripts\relay.ps1 doctor    # required tools (FAIL) and optional ones (WARN)
+.\scripts\relay.ps1 retro     # retrospective on the agent setup (needs skills)
+```
 
 ## Single steps
 
@@ -63,6 +72,8 @@ folder to your editor and opening its git panel.
 - Do not edit a spec on main while one of its tasks is open. The build agent
   ticks tasks in its pull request; parallel edits cause merge conflicts.
 - Keep task headings as `### [ ] Task N - Title`. The scripts parse them.
+- Name the test seam of every task under **Tests at**. With the `tdd` skill,
+  the build agent treats it as agreed and does not ask again.
 - Nothing is committed without your explicit choice. Agents never commit,
   push or merge.
 - Learning mode: tell the build agent "Only write the tests and signatures,

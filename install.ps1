@@ -55,6 +55,8 @@ if (Test-Path $configPath) {
 $config = [System.IO.File]::ReadAllText($configPath, $utf8) | ConvertFrom-Json
 $mainBranch = 'main'
 if ($config.mainBranch) { $mainBranch = $config.mainBranch }
+# Skills are optional: older configs without a "skills" section count as off.
+$skillsOn = [bool]($config.skills -and $config.skills.enabled)
 
 # --- AGENTS.md (only the relay block is managed) ---------------------------
 
@@ -64,6 +66,9 @@ $block = $block.Replace('{{format}}', $config.commands.format)
 $block = $block.Replace('{{formatCheck}}', $config.commands.formatCheck)
 $block = $block.Replace('{{lint}}', $config.commands.lint)
 $block = $block.Replace('{{test}}', $config.commands.test)
+$skillsBlock = ''
+if ($skillsOn) { $skillsBlock = (Read-Source 'template/agents-skills-block.md').TrimEnd() + "`n" }
+$block = $block.Replace('{{skillsBlock}}', $skillsBlock)
 $block = $block.Trim()
 
 $agentsPath = Join-Path $target 'AGENTS.md'
@@ -102,6 +107,10 @@ $roles = [ordered]@{
 foreach ($role in $roles.Keys) {
     $info = $roles[$role]
     $body = (Read-Source "template/agents/$role.md").Trim()
+    $skillsFile = "template/agents/$role.skills.md"
+    if ($skillsOn -and (Test-Path (Join-Path $source $skillsFile))) {
+        $body += "`n`n" + (Read-Source $skillsFile).Trim()
+    }
 
     $copilot = "---`nname: $role`ndescription: $($info.description)`n---`n`n$body`n"
     Write-File ".github/agents/$role.agent.md" $copilot
@@ -142,11 +151,26 @@ Write-File '.claude/settings.json' (($settings | ConvertTo-Json -Depth 10) + "`n
 Write-File 'docs/specs/_TEMPLATE.md' (Read-Source 'template/docs/specs/_TEMPLATE.md')
 if (-not (Test-Path (Join-Path $target 'docs/research'))) { Write-File 'docs/research/.gitkeep' '' }
 Write-File 'docs/RELAY.md' (Read-Source 'docs/WORKFLOW.md')
+if ($skillsOn) {
+    # Per-repo configuration the skills expect, so /setup-matt-pocock-skills
+    # is not needed and the skills follow relay's spec files.
+    Write-File 'docs/agents/issue-tracker.md' (Read-Source 'template/docs/agents/issue-tracker.md')
+    Write-File 'docs/agents/domain.md' (Read-Source 'template/docs/agents/domain.md')
+}
 Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
+
+if ($skillsOn) {
+    Write-Host ""
+    Write-Host "Skills are enabled. Install them once per machine (optional, relay works without):"
+    Write-Host "  Copilot: copilot plugin marketplace add mattpocock/skills"
+    Write-Host "           copilot plugin install mattpocock-skills@mattpocock"
+    Write-Host "  Claude:  claude plugin install mattpocock-skills@claude-plugins-official"
+}
 
 Write-Host ""
 Write-Host "Done. Next steps:"
 Write-Host "  1. Check relay.config.json (commands, models, github.host)."
 Write-Host "  2. Re-run install.ps1 if you changed commands or Claude models."
 Write-Host "  3. Commit: git add -A; git commit -m 'chore: install relay'"
-Write-Host "  4. Start: .\scripts\relay.ps1 research `"What do you want to build?`""
+Write-Host "  4. Check:  .\scripts\relay.ps1 doctor"
+Write-Host "  5. Start:  .\scripts\relay.ps1 research `"What do you want to build?`""

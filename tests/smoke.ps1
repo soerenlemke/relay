@@ -82,6 +82,9 @@ Check ($agents.Contains('- Test: `cargo test`')) 'AGENTS.md lists the test comma
 $settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Json
 Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude settings allow cargo'
 Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
+Check ($agentFile.Contains('`tdd`')) 'skills on: build agent mentions tdd'
+Check ($agents.Contains('## Agent skills')) 'skills on: AGENTS.md has the agent skills block'
+Check (Test-Path (Join-Path $repo 'docs/agents/issue-tracker.md')) 'skills on: issue tracker doc for the skills'
 
 # Second run: config kept, relay block replaced instead of duplicated, own text kept.
 [System.IO.File]::WriteAllText((Join-Path $repo 'AGENTS.md'), "# Mine`n`nKeep me.`n`n" + $agents, $utf8)
@@ -162,11 +165,58 @@ try {
     $msg = Get-ThrownMessage { & $relay build 001 -Task 1 }
     Check ($msg -like '*already done*') "finished task is not built again ($msg)"
 
+    # --- status and doctor ----------------------------------------------------
+    Write-Host ''
+    Write-Host '# status, doctor'
+    $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match '001-demo\s+approved\s+1/2 done, next: task 2') "status shows progress of spec 001"
+    $env:RELAY_STUB_SKILLS = '1'
+    $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'ok\s+copilot') 'doctor finds copilot'
+    Check ($out -match 'WARN\s+GitHub CLI not logged in') 'doctor warns about gh without login'
+    Check ($out -match 'ok\s+skills installed for claude') 'doctor finds the skills plugin'
+    Check ($out -match 'Ready\.') 'doctor: nothing required missing'
+
+    # --- task 2: logged-in gh, PR body from the pr skill, merge and clean up --
+    Write-Host ''
+    Write-Host '# ship with gh and -Merge'
+    $env:RELAY_STUB_GH = 'ok'
+    & $relay build 001 -Task 2 | Out-Null
+    & $relay ship 001 -Task 2 -Merge -Yes | Out-Null
+    $log = Get-Content $env:RELAY_STUB_LOG
+    Check (@($log | Where-Object { $_ -like 'claude||False|Write the pull request body*' }).Count -eq 1) 'PR body written by a one-shot agent'
+    Check (@($log | Where-Object { $_ -like 'gh|pr create|*--body-file*|body=## Summary  stub body*' }).Count -eq 1) 'PR created with the generated body'
+    Check (@($log | Where-Object { $_ -eq 'gh|pr merge|feature/001-demo-task2' }).Count -eq 1) 'PR merged'
+    Check (-not (Test-Path (Join-Path $tmp 'demo-001-t2'))) 'worktree removed after merge'
+    Check (Test-Path (Join-Path $repo 'task2.txt')) 'main has the merged task'
+    $local = Invoke-Git branch --list 'feature/001-demo-task2'
+    Check (-not $local) 'local task branch deleted'
+    $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match '2/2 done, all done') 'status: spec 001 complete'
+    $env:RELAY_STUB_GH = ''
+
+    # --- retro ----------------------------------------------------------------
+    & $relay retro | Out-Null
+    $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
+    Check ($line -like 'claude||False|/mattpocock-skills:retro|*') 'retro starts claude with the retro command, no relay agent'
+
     # --- errors ---------------------------------------------------------------
     $msg = Get-ThrownMessage { & $relay ship 001 -Task 2 }
     Check ($msg -like '*No worktree*') "ship without worktree fails clearly ($msg)"
     $msg = Get-ThrownMessage { & $relay build 999 }
     Check ($msg -like '*No spec found*') "unknown spec fails clearly ($msg)"
+
+    # --- skills off -------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# skills off'
+    $config = Read-Text (Join-Path $repo 'relay.config.json') | ConvertFrom-Json
+    $config.skills.enabled = $false
+    [System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
+    & (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
+    Check (-not (Read-Text (Join-Path $repo '.github/agents/build.agent.md')).Contains('## Skills')) 'skills off: no skills section in agents'
+    Check (-not (Read-Text (Join-Path $repo 'AGENTS.md')).Contains('## Agent skills')) 'skills off: no agent skills block'
+    $msg = Get-ThrownMessage { & $relay retro }
+    Check ($msg -like '*needs skills*') "skills off: retro explains why it cannot run ($msg)"
 } finally {
     Pop-Location
 }

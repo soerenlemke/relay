@@ -13,12 +13,15 @@
 #   .\scripts\relay.ps1 review 001 -Task 2
 #   .\scripts\relay.ps1 review 001 -Task 2 -Continue
 #   .\scripts\relay.ps1 ship 001 -Task 2 [-Merge] [-Yes]
+#   .\scripts\relay.ps1 status                           specs, open tasks, worktrees
+#   .\scripts\relay.ps1 doctor                           what works, what is missing
+#   .\scripts\relay.ps1 retro                            improve the agent setup (skills)
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'.
@@ -45,6 +48,8 @@ $config = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
 $mainBranch = 'main'
 if ($config.mainBranch) { $mainBranch = $config.mainBranch }
+# Skills are optional; configs without a "skills" section count as off.
+$skillsOn = [bool]($config.skills -and $config.skills.enabled)
 $repoName = Split-Path $root -Leaf
 $parent   = Split-Path $root -Parent
 
@@ -111,20 +116,23 @@ function Get-CopilotPermissions([string]$role) {
 
 # Starts the agent for a role with the provider and model from the config.
 # Returns when the human ends the session (/exit).
-function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume) {
+# $agentName '' starts the tool without a relay agent (used by retro).
+function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume, [string]$agentName = $role) {
     $cfg = $config.roles.$role
     if (-not $cfg) { throw "Role '$role' missing in relay.config.json." }
     $model = $cfg.model
 
     if ($cfg.provider -eq 'copilot') {
         $perm = Get-CopilotPermissions $role
-        $cliArgs = @("--agent=$role", "--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)")
+        $cliArgs = @("--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)")
+        if ($agentName) { $cliArgs = @("--agent=$agentName") + $cliArgs }
         if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
         if ($resume) { $cliArgs = @('--continue') + $cliArgs }
         elseif ($prompt) { $cliArgs += @('-i', $prompt) }
         $exe = 'copilot'
     } elseif ($cfg.provider -eq 'claude') {
-        $cliArgs = @('--agent', $role)
+        $cliArgs = @()
+        if ($agentName) { $cliArgs += @('--agent', $agentName) }
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         if ($role -eq 'build') { $cliArgs += @('--permission-mode', 'acceptEdits') }
         if ($resume) { $cliArgs += '--continue' }
@@ -140,6 +148,60 @@ function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$r
     Write-Host ""
     Push-Location $workdir
     try { & $exe @cliArgs } finally { Pop-Location }
+}
+
+
+# Runs a native command and returns its exit code and output without letting
+# stderr turn into a terminating error (Windows PowerShell 5.1 does that).
+function Invoke-Quiet([string]$exe, [string[]]$arguments) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 0
+    try {
+        $out = & $exe @arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } catch {
+        $out = "$_"
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    return @{ code = $code; output = (@($out) -join "`n") }
+}
+
+# Runs one prompt non-interactively with the tool and model of a role, without
+# a relay agent persona. Used for small jobs such as writing a PR body.
+function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt) {
+    $cfg = $config.roles.$role
+    $model = $cfg.model
+    if ($cfg.provider -eq 'copilot') {
+        $perm = Get-CopilotPermissions 'build'
+        $cliArgs = @('-p', $prompt, "--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)")
+        if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
+        $exe = 'copilot'
+    } else {
+        $cliArgs = @('-p', $prompt, '--permission-mode', 'acceptEdits')
+        if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
+        $exe = 'claude'
+    }
+    Push-Location $workdir
+    try { return Invoke-Quiet $exe $cliArgs } finally { Pop-Location }
+}
+
+# Writes a PR body with the pr skill. Returns the file path, or '' when the
+# agent did not produce one (then a plain body is used).
+function New-PrBody([string]$worktree, [string]$specName, [int]$task) {
+    if (-not ($skillsOn -and $config.skills.prBody)) { return '' }
+    $relative = 'docs/.relay-pr-body.md'
+    $file = Join-Path $worktree $relative
+    Write-Host "Writing the pull request body with the pr skill..."
+    $prompt = "Write the pull request body for the changes on this branch compared to $mainBranch " +
+              "(task $task of docs/specs/$specName). Use the pr skill if it is available. " +
+              "Write only the body as Markdown to $relative and do not change any other file."
+    $result = Invoke-AgentOnce 'review' $worktree $prompt
+    if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
+    Write-Host "No PR body was written (exit code $($result.code)); using a plain body."
+    return ''
 }
 
 # ---------------------------------------------------------------------------
@@ -245,8 +307,16 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "GitHub CLI could not list pull requests (not logged in to this host?)."
             } elseif ($existing -eq '0') {
-                gh pr create --base $mainBranch --head $branch --title $message --body "Implements task $task of docs/specs/$($specFile.Name)."
-                if ($LASTEXITCODE -ne 0) { throw "gh pr create failed." }
+                $bodyFile = New-PrBody $worktree $specFile.Name $task
+                if ($bodyFile) {
+                    gh pr create --base $mainBranch --head $branch --title $message --body-file $bodyFile
+                    $createCode = $LASTEXITCODE
+                    Remove-Item $bodyFile -Force
+                } else {
+                    gh pr create --base $mainBranch --head $branch --title $message --body "Implements task $task of docs/specs/$($specFile.Name)."
+                    $createCode = $LASTEXITCODE
+                }
+                if ($createCode -ne 0) { throw "gh pr create failed." }
                 $prDone = $true
             } else {
                 Write-Host "Pull request for $branch already exists."
@@ -271,6 +341,108 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
         git -C $root push origin --delete $branch
         Write-Host "Merged and cleaned up."
     }
+}
+
+
+function Invoke-RelayStatus {
+    Write-Host ""
+    Write-Host "Specs ($('docs/specs')):"
+    $files = @(Get-ChildItem (Join-Path $root 'docs/specs') -Filter '*.md' -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -match '^\d+-' } | Sort-Object Name)
+    if ($files.Count -eq 0) { Write-Host "  none yet. Start with: .\scripts\relay.ps1 research `"...`"" }
+    foreach ($file in $files) {
+        $lines  = Get-Content $file.FullName -Encoding UTF8
+        $status = 'unknown'
+        $statusLine = $lines | Where-Object { $_ -match '^\*\*Status:\*\*\s*(.+)$' } | Select-Object -First 1
+        if ($statusLine -match '^\*\*Status:\*\*\s*(.+)$') { $status = $Matches[1].Trim() }
+        $tasks = @($lines | Where-Object { $_ -match '^### \[(.)\] Task \d+' })
+        $done  = @($tasks | Where-Object { $_ -match '^### \[x\]' }).Count
+        $next  = $lines | Where-Object { $_ -match '^### \[ \] Task (\d+)' } | Select-Object -First 1
+        $nextText = 'all done'
+        if ($next -match '^### \[ \] Task (\d+)') { $nextText = "next: task $($Matches[1])" }
+        Write-Host ("  {0,-40} {1,-12} {2}/{3} done, {4}" -f $file.BaseName, $status, $done, $tasks.Count, $nextText)
+    }
+
+    Write-Host ""
+    Write-Host "Task worktrees:"
+    $found = $false
+    $path = ''
+    foreach ($line in (git -C $root worktree list --porcelain)) {
+        if ($line -match '^worktree (.+)$') { $path = $Matches[1] }
+        elseif ($line -match '^branch refs/heads/(feature/.+)$') {
+            Write-Host "  $path  [$($Matches[1])]"
+            $found = $true
+        }
+    }
+    if (-not $found) { Write-Host "  none" }
+}
+
+# Checks what relay needs (FAIL) and what is optional (WARN). Returns $true
+# when nothing required is missing.
+function Invoke-RelayDoctor {
+    $script:fails = 0
+    function Report([string]$level, [string]$text) {
+        Write-Host ("  {0,-5} {1}" -f $level, $text)
+        if ($level -eq 'FAIL') { $script:fails++ }
+    }
+
+    Write-Host ""
+    Write-Host "relay doctor for $root"
+    Report 'ok' "PowerShell $($PSVersionTable.PSVersion)"
+    Report 'ok' "git, relay.config.json"
+
+    if (git -C $root remote) { Report 'ok' 'git remote origin' }
+    else { Report 'WARN' 'no git remote: ship cannot push' }
+
+    $providers = @($config.roles.PSObject.Properties | ForEach-Object { $_.Value.provider } | Select-Object -Unique)
+    foreach ($p in $providers) {
+        $roles = ($config.roles.PSObject.Properties | Where-Object { $_.Value.provider -eq $p } | ForEach-Object { $_.Name }) -join ', '
+        if (Get-Command $p -ErrorAction SilentlyContinue) { Report 'ok' "$p (for $roles)" }
+        else { Report 'FAIL' "$p not found, needed for $roles. Install it or change the role's provider." }
+    }
+
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $auth = Invoke-Quiet 'gh' @('auth', 'status')
+        if ($auth.code -eq 0) { Report 'ok' 'GitHub CLI logged in (pull requests, -Merge)' }
+        else { Report 'WARN' 'GitHub CLI not logged in: ship prints a PR link, -Merge unavailable. Run: gh auth login' }
+    } else {
+        Report 'WARN' 'GitHub CLI not installed: ship prints a PR link, -Merge unavailable'
+    }
+    if ($config.github -and $config.github.host) { Report 'ok' "GitHub host $($config.github.host)" }
+
+    foreach ($name in @('format', 'lint', 'test')) {
+        $cmd = [string]$config.commands.$name
+        $first = ($cmd -split '\s+')[0]
+        if (-not $cmd -or $cmd -like 'echo *') { Report 'WARN' "commands.$name is not set" }
+        elseif (Get-Command $first -ErrorAction SilentlyContinue) { Report 'ok' "commands.$name ($first)" }
+        else { Report 'WARN' "commands.$name uses '$first', which is not on PATH here" }
+    }
+
+    if ($skillsOn) {
+        foreach ($p in $providers) {
+            if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue }
+            $list = Invoke-Quiet $p @('plugin', 'list')
+            if ($list.output -match 'mattpocock') { Report 'ok' "skills installed for $p" }
+            elseif ($list.code -eq 0) { Report 'WARN' "skills not installed for $p (optional). See README: Skills" }
+            else { Report 'WARN' "could not check skills for $p (optional)" }
+        }
+    } else {
+        Report 'info' 'skills disabled in relay.config.json'
+    }
+
+    Write-Host ""
+    if ($script:fails -eq 0) { Write-Host "Ready."; return $true }
+    Write-Host "$($script:fails) required item(s) missing."
+    return $false
+}
+
+function Invoke-RelayRetro {
+    if (-not $skillsOn) { throw "relay retro needs skills. Enable them in relay.config.json (skills.enabled)." }
+    $provider = $config.roles.review.provider
+    $command = $config.skills.retroCommand.$provider
+    if (-not $command) { $command = '/retro' }
+    Write-Host "Starting a retrospective with $command. If the command is unknown, type /retro yourself."
+    Invoke-Agent 'review' $root $command $false ''
 }
 
 function Invoke-RelayRun([string]$spec, [int]$task) {
@@ -302,6 +474,11 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
             }
         }
 
+        if ($skillsOn) {
+            $retro = Read-Host "Run a retrospective to improve the agent setup? [y/N]"
+            if ($retro -eq 'y') { Invoke-RelayRetro }
+        }
+
         $next = Get-NextTask $spec
         if ($next -eq 0) { Write-Host "All tasks of spec $spec are done."; return }
         $answer = Read-Host "Continue with task $next? [y/N]"
@@ -323,4 +500,7 @@ switch ($Command) {
     'review'   { Invoke-RelayReview $Target $taskOrOne ([bool]$Continue) }
     'ship'     { Invoke-RelayShip $Target $taskOrOne ([bool]$Merge) ([bool]$Yes) }
     'run'      { Invoke-RelayRun $Target $Task }
+    'status'   { Invoke-RelayStatus }
+    'doctor'   { if (-not (Invoke-RelayDoctor)) { exit 1 } }
+    'retro'    { Invoke-RelayRetro }
 }

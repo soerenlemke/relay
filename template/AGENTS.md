@@ -31,4 +31,4 @@ Main branch: `{{mainBranch}}`
 - Format check: `{{formatCheck}}`
 - Lint: `{{lint}}`
 - Test: `{{test}}`
-<!-- relay:end -->
+{{skillsBlock}}<!-- relay:end -->
