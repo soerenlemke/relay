@@ -287,6 +287,8 @@ Things that differ in companies:
 - Read the diff before you ship. relay lists open acceptance items and asks
   before shipping a task with unchecked boxes. Criteria only a human can check
   are marked `(manual)` in the spec; the agents leave them open for you.
+- A task that is ticked but did not change the files it lists is flagged
+  before shipping ("ticked" is not the same as "done").
 
 ## What gets installed
 

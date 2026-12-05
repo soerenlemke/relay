@@ -241,6 +241,7 @@ try {
     Check ($out -match 'review round 1' -and $out -match 'review round 2') 'run: review rounds are counted'
     Check (-not ($out -match 'follow-up task')) 'run: no follow-up hint before round 3'
     Check ($out -match 'Open acceptance items for task 1' -and $out -match '- works') 'run: open acceptance items shown before the choice'
+    Check (-not ($out -match 'not changed')) 'run: no untouched-files note when the listed file changed'
 
     $env:RELAY_STUB_NO_FEEDBACK = '1'
     $out = ("f`nf`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
@@ -320,6 +321,9 @@ try {
     Write-Host '# ship with gh and -Merge'
     $env:RELAY_STUB_GH = 'ok'
     & $relay build 001 -Task 2 | Out-Null
+    $out = ("n`n" | & $psExe -NoProfile -File $relay ship 001 -Task 2 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'lists files that were not changed' -and $out -match 'task2-extra\.txt') 'ship warns about listed files that were not changed'
+    Check ($out -match 'Not shipped') 'ship stops when untouched files are not confirmed'
     & $relay ship 001 -Task 2 -Merge -Yes | Out-Null
     $log = Get-Content $env:RELAY_STUB_LOG
     Check (@($log | Where-Object { $_ -like 'claude||False|Write the pull request body*' }).Count -eq 1) 'PR body written by a one-shot agent'

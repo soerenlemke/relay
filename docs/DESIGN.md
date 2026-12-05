@@ -56,7 +56,11 @@
 - [ ] Test on a .NET repository with Copilot only (GitHub Enterprise)
 - [x] `relay status`: show specs, open tasks, worktrees
 - [x] `relay doctor` and optional skills (mattpocock/skills)
-- [x] `relay check`, review rounds in `run`, contribution guide and templates
+- [x] `relay check`, review rounds in `run`, contribution guide and templates,
+  warning for listed files that were not changed
+- [ ] `relay done`: spec lifecycle and summary (idea from OpenSpec)
+- [ ] Optional `copilot-cloud` build provider (Copilot coding agent)
+- [ ] `Depends on:` between tasks, parallel independent tasks
 - [x] `(manual)` acceptance items, main-folder spec guard, `attribution`
   option, relay version in `doctor`
 - [x] Retro after spec 001: ship warns about open acceptance items, Copilot

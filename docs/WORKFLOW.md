@@ -56,7 +56,8 @@ and moving leftover findings into a follow-up task.
 Acceptance criteria marked `(manual)` (an interactive terminal, a browser)
 are left open by the agents. relay lists them before the choice; check them
 and tick them in the worktree's spec (the path is shown), not in the main
-folder. `ship` asks again if boxes are still open.
+folder. `ship` asks again if boxes are still open, and also when files listed under
+**Files** were not changed at all.
 
 Read the diff yourself before pressing `s`, for example by adding the worktree
 folder to your editor and opening its git panel.

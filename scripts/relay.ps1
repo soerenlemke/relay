@@ -484,12 +484,44 @@ function Show-OpenAcceptance([string]$spec, [int]$task) {
     $specFile = Get-SpecFile $spec
     $wtSpec = Join-Path (Get-Worktree $spec $task) "docs/specs/$($specFile.Name)"
     if (-not (Test-Path $wtSpec)) { return }
+    $untouched = @(Get-UntouchedFiles $wtSpec $task (Get-Worktree $spec $task))
+    if ($untouched.Count -gt 0) {
+        Write-Host ""
+        Write-Host "Files listed for task $task but not changed: $($untouched -join ', ')"
+    }
     $open = @(Get-OpenAcceptance $wtSpec $task)
     if ($open.Count -eq 0) { return }
     Write-Host ""
     Write-Host "Open acceptance items for task ${task}:"
     $open | ForEach-Object { Write-Host "  - $_" }
     Write-Host "Check them, then tick them in $wtSpec before you ship."
+}
+
+# Paths listed under **Files:** of a task that the worktree did not touch.
+# A ticked task without changes to its files is usually not really done.
+function Get-UntouchedFiles([string]$specPath, [int]$task, [string]$worktree) {
+    $inTask = $false; $filesText = ''; $inFiles = $false
+    foreach ($line in (Get-Content $specPath -Encoding UTF8)) {
+        if ($line -match '^### ') { $inTask = ($line -match "^### \[.\] Task $task\b"); continue }
+        if ($line -match '^## ') { $inTask = $false; continue }
+        if (-not $inTask) { continue }
+        if ($line -match '^\s*- \*\*Files:\*\*') { $inFiles = $true }
+        elseif ($line -match '^\s*- \*\*') { $inFiles = $false }
+        if ($inFiles) { $filesText += " $line" }
+    }
+    $listed = @([regex]::Matches($filesText, '`([^`]+)`') | ForEach-Object { $_.Groups[1].Value.Trim() } |
+                Where-Object { $_ -and $_ -notmatch '[*?]' })
+    if ($listed.Count -eq 0) { return @() }
+
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $changed = @(git -C $worktree diff --name-only "$mainBranch...HEAD" 2>$null) +
+               @(git -C $worktree status --porcelain --untracked-files=all 2>$null | ForEach-Object { $_.Substring(3) })
+    $ErrorActionPreference = $old
+    $changed = @($changed | Where-Object { $_ } | ForEach-Object { ($_ -replace '^"|"$', '').Replace('\', '/') })
+    return @($listed | Where-Object {
+        $path = $_.TrimEnd('/').Replace('\', '/')
+        -not ($changed | Where-Object { $_ -eq $path -or $_.StartsWith("$path/") })
+    })
 }
 
 function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
@@ -510,6 +542,18 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
     if (-not $heading) { throw "Task $task not found in $($specFile.Name)." }
     if ($heading.Matches[0].Groups[1].Value -ne 'x') { throw "Task $task is not ticked in the spec. Is the build agent done?" }
     $message = "feat: $($heading.Matches[0].Groups[2].Value.Trim()) (spec $spec, task $task)"
+
+    # Files the task lists but nobody touched: ticked does not mean done.
+    $untouched = @(Get-UntouchedFiles $wtSpec $task $worktree)
+    if ($untouched.Count -gt 0) {
+        Write-Host ""
+        Write-Host "Task $task lists files that were not changed:"
+        $untouched | ForEach-Object { Write-Host "  $_" }
+        if (-not $Yes) {
+            $answer = Read-Host "Ship anyway? [y/N]"
+            if ($answer -ne 'y') { Write-Host 'Not shipped.'; return }
+        }
+    }
 
     # Open acceptance boxes usually mean a manual check was not done yet.
     $open = @(Get-OpenAcceptance $wtSpec $task)

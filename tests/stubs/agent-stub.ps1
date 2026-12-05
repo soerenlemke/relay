@@ -77,7 +77,7 @@ if ($role -eq 'research') {
         '- **Files:** `task1.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
         '- **Acceptance:**', '  - [ ] works', '',
         '### [ ] Task 2 - Second step', '',
-        '- **Files:** `task2.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
+        '- **Files:** `task2.txt` (create), `task2-extra.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
         '- **Acceptance:**', '  - [ ] works', '  - [ ] (manual) look at it', '',
         '## Implementation notes', ''
     ) -join "`n"
