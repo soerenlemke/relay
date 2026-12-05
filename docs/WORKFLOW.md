@@ -56,6 +56,9 @@ folder to your editor and opening its git panel.
 .\scripts\relay.ps1 retro     # retrospective on the agent setup (needs skills)
 ```
 
+Skills live in `.claude/skills/` and are managed by relay. To update them,
+run `update-skills.ps1` in the relay repository and `install.ps1` again here.
+
 ## Single steps
 
 ```powershell

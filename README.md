@@ -39,8 +39,8 @@ One task = one worktree = one branch = one pull request.
 - [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli)
   and/or [Claude Code](https://code.claude.com)
 - Optional: [GitHub CLI](https://cli.github.com) for pull requests and merging
-- Optional: [mattpocock/skills](https://github.com/mattpocock/skills) for
-  test-first building, deeper reviews, PR bodies and retrospectives
+- Included and optional: [mattpocock/skills](https://github.com/mattpocock/skills)
+  for test-first building, deeper reviews, PR bodies and retrospectives
 
 Run `.\scripts\relay.ps1 doctor` in a repository to see what works and what
 is missing. Everything marked optional can be absent: relay falls back to a
@@ -80,8 +80,9 @@ Running `install.ps1` again updates the managed files and keeps your config.
   },
   "skills": {
     "enabled": true,
+    "source": "vendored",
     "prBody": true,
-    "retroCommand": { "claude": "/mattpocock-skills:retro", "copilot": "/retro" }
+    "retroCommand": { "claude": "/retro", "copilot": "/retro" }
   }
 }
 ```
@@ -102,38 +103,61 @@ so `AGENTS.md` and the agent files pick it up.
 
 ## Skills (optional)
 
-relay works without skills. With
-[mattpocock/skills](https://github.com/mattpocock/skills) installed, each role
-gets better at its job:
+relay ships a pinned copy of selected
+[mattpocock/skills](https://github.com/mattpocock/skills) (MIT) in
+`vendor/mattpocock-skills/`. With `skills.enabled`, `install.ps1` copies them
+into the repository's `.claude/skills/`, where both Copilot CLI and Claude Code
+pick them up. No plugin marketplace is needed, which also works in companies.
 
 | Role / step | Skills | Effect |
 |-------------|--------|--------|
-| research | `grilling`, `research`, `domain-modeling`, `codebase-design` | interviews you until the design is clear, cites primary sources, keeps `GLOSSARY.md` and ADRs |
+| research | `grilling`, `grill-me`, `research`, `domain-modeling`, `codebase-design` | interviews you until the design is clear, cites primary sources, keeps `GLOSSARY.md` and ADRs |
 | build | `tdd`, `codebase-design`, `diagnosing-bugs` | red-green-refactor through the seams named in the spec |
 | review | `code-review` | Standards and Spec review in parallel sub-agents |
 | ship | `pr` | PR body with summary, evidence and merge risk |
-| after a task | `retro` | suggests improvements to the agent setup |
+| after a task | `retro`, `writing-for-agents` | suggests improvements to the agent setup |
+| any time | `handoff` | compacts a session so another agent can continue |
 
-Install once per machine, for the tools you use:
-
-```powershell
-# GitHub Copilot
-copilot plugin marketplace add mattpocock/skills
-copilot plugin install mattpocock-skills@mattpocock
-# Claude Code
-claude plugin install mattpocock-skills@claude-plugins-official
-```
-
-With `skills.enabled`, `install.ps1` adds the skill hints to the agents and
-writes `docs/agents/issue-tracker.md` and `docs/agents/domain.md`, so the
-skills treat relay's spec files as the issue tracker. You do not need
-`/setup-matt-pocock-skills`. relay deliberately does not use the skills that
+relay also writes `docs/agents/issue-tracker.md` and `docs/agents/domain.md`,
+so the skills treat relay's spec files as the issue tracker. You do not need
+`/setup-matt-pocock-skills`. relay deliberately leaves out the skills that
 bring their own planning flow through an issue tracker (`to-spec`,
 `to-tickets`, `implement`, `implement-spec`, `triage`, `wayfinder`).
 
+### Updating the skills
+
+```powershell
+cd relay
+.\update-skills.ps1                  # latest upstream main
+.\update-skills.ps1 -Ref <commit>    # or a specific commit or tag
+.\update-skills.ps1 -Add teach       # vendor an additional skill
+pwsh -File tests/smoke.ps1           # check, then commit
+.\install.ps1 -Path C:\dev\my-repo   # roll out to each repository
+```
+
+`vendor/mattpocock-skills/SOURCE.json` records the upstream commit. Each
+repository gets a `.claude/skills/README-relay.md` with the same information.
+
+### Plugins instead of vendored copies
+
+Set `"source": "plugin"` to use the tools' plugin marketplaces instead.
+`install.ps1` then removes its copies, and you install once per machine:
+
+```powershell
+copilot plugin marketplace add mattpocock/skills
+copilot plugin install mattpocock-skills@mattpocock
+claude plugin install mattpocock-skills@claude-plugins-official
+```
+
+With plugins, Claude Code names the retro command `/mattpocock-skills:retro`;
+set it in `skills.retroCommand`. Do not combine both sources: skills would
+load twice (`relay doctor` warns about it).
+
+### Fallbacks
+
 If a skill is missing, agents continue without it. If writing the PR body
 fails, `ship` uses a plain body. Set `skills.enabled` to `false` to turn all of
-it off, for example where plugins are not allowed.
+it off.
 
 ## Usage
 
@@ -158,6 +182,7 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 | `.claude/settings.json` | relay entries are merged in, yours are kept |
 | `docs/specs/_TEMPLATE.md`, `docs/RELAY.md` | yes |
 | `docs/agents/issue-tracker.md`, `docs/agents/domain.md` (skills on) | yes |
+| `.claude/skills/<skill>/` (skills on, source `vendored`) | yes |
 | `scripts/relay.ps1` | yes |
 
 ## Development
@@ -179,4 +204,5 @@ for decisions, known limits and the roadmap.
 
 ## License
 
-MIT
+MIT. `vendor/mattpocock-skills/` contains skills by Matt Pocock, MIT licensed,
+see `vendor/mattpocock-skills/LICENSE`.

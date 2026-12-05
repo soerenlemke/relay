@@ -57,6 +57,15 @@ $mainBranch = 'main'
 if ($config.mainBranch) { $mainBranch = $config.mainBranch }
 # Skills are optional: older configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
+# "vendored": relay copies its pinned skills into the repo (default).
+# "plugin":   skills come from each tool's plugin marketplace.
+$skillsSource = 'vendored'
+if ($skillsOn -and $config.skills.source) { $skillsSource = [string]$config.skills.source }
+$vendorDir = Join-Path $source 'vendor/mattpocock-skills'
+$vendor = $null
+if (Test-Path (Join-Path $vendorDir 'SOURCE.json')) {
+    $vendor = [System.IO.File]::ReadAllText((Join-Path $vendorDir 'SOURCE.json'), $utf8) | ConvertFrom-Json
+}
 
 # --- AGENTS.md (only the relay block is managed) ---------------------------
 
@@ -160,9 +169,42 @@ if ($skillsOn) {
 }
 Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
 
-if ($skillsOn) {
+# --- Vendored skills in .claude/skills (managed) ------------------------------
+# Copilot CLI and Claude Code both read project skills from .claude/skills.
+
+$skillsTarget = Join-Path $target '.claude/skills'
+if ($vendor) {
+    if ($skillsOn -and $skillsSource -eq 'vendored') {
+        foreach ($name in @($vendor.skills)) {
+            $from = Join-Path $vendorDir "skills/$name"
+            if (-not (Test-Path $from)) { continue }
+            $dest = Join-Path $skillsTarget $name
+            if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+            if (-not (Test-Path $skillsTarget)) { New-Item -ItemType Directory -Path $skillsTarget -Force | Out-Null }
+            Copy-Item -Recurse $from $dest
+        }
+        Copy-Item (Join-Path $vendorDir 'LICENSE') (Join-Path $skillsTarget 'LICENSE-mattpocock-skills') -Force
+        $note = "# Skills`n`nThe skills in this folder are copied from $($vendor.source) " +
+                "(commit $($vendor.commit), $($vendor.date)) by relay and are MIT licensed, " +
+                "see LICENSE-mattpocock-skills. Managed by relay: install.ps1 overwrites them. " +
+                "Update relay's vendored copy with update-skills.ps1, then run install.ps1 again.`n"
+        Write-File '.claude/skills/README-relay.md' $note
+        Write-Host "  copied $(@($vendor.skills).Count) skills to .claude/skills (commit $($vendor.commit.Substring(0, 7)))"
+    } else {
+        # Remove copies relay made earlier, so no skill is loaded twice.
+        foreach ($name in @($vendor.skills)) {
+            $dest = Join-Path $skillsTarget $name
+            if (Test-Path (Join-Path $dest 'SKILL.md')) { Remove-Item -Recurse -Force $dest; Write-Host "  removed .claude/skills/$name" }
+        }
+        foreach ($f in @('LICENSE-mattpocock-skills', 'README-relay.md')) {
+            if (Test-Path (Join-Path $skillsTarget $f)) { Remove-Item -Force (Join-Path $skillsTarget $f) }
+        }
+    }
+}
+
+if ($skillsOn -and $skillsSource -eq 'plugin') {
     Write-Host ""
-    Write-Host "Skills are enabled. Install them once per machine (optional, relay works without):"
+    Write-Host "Skills come from plugins. Install them once per machine:"
     Write-Host "  Copilot: copilot plugin marketplace add mattpocock/skills"
     Write-Host "           copilot plugin install mattpocock-skills@mattpocock"
     Write-Host "  Claude:  claude plugin install mattpocock-skills@claude-plugins-official"

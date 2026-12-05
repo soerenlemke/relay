@@ -419,12 +419,22 @@ function Invoke-RelayDoctor {
     }
 
     if ($skillsOn) {
+        $source = 'vendored'
+        if ($config.skills.source) { $source = [string]$config.skills.source }
+        $pluginFound = @()
         foreach ($p in $providers) {
             if (-not (Get-Command $p -ErrorAction SilentlyContinue)) { continue }
             $list = Invoke-Quiet $p @('plugin', 'list')
-            if ($list.output -match 'mattpocock') { Report 'ok' "skills installed for $p" }
-            elseif ($list.code -eq 0) { Report 'WARN' "skills not installed for $p (optional). See README: Skills" }
-            else { Report 'WARN' "could not check skills for $p (optional)" }
+            if ($list.output -match 'mattpocock') { $pluginFound += $p }
+            elseif ($source -eq 'plugin' -and $list.code -eq 0) { Report 'WARN' "skills plugin not installed for $p (optional). See README: Skills" }
+            elseif ($source -eq 'plugin') { Report 'WARN' "could not check the skills plugin for $p (optional)" }
+        }
+        if ($source -eq 'vendored') {
+            if (Test-Path (Join-Path $root '.claude/skills/tdd/SKILL.md')) { Report 'ok' 'skills vendored in .claude/skills' }
+            else { Report 'WARN' 'skills enabled but .claude/skills is missing: run install.ps1 again' }
+            foreach ($p in $pluginFound) { Report 'WARN' "skills plugin also installed for ${p}: skills load twice. Uninstall the plugin or set skills.source to plugin" }
+        } else {
+            foreach ($p in $pluginFound) { Report 'ok' "skills plugin installed for $p" }
         }
     } else {
         Report 'info' 'skills disabled in relay.config.json'
@@ -439,8 +449,8 @@ function Invoke-RelayDoctor {
 function Invoke-RelayRetro {
     if (-not $skillsOn) { throw "relay retro needs skills. Enable them in relay.config.json (skills.enabled)." }
     $provider = $config.roles.review.provider
-    $command = $config.skills.retroCommand.$provider
-    if (-not $command) { $command = '/retro' }
+    $command = '/retro'
+    if ($config.skills.retroCommand -and $config.skills.retroCommand.$provider) { $command = $config.skills.retroCommand.$provider }
     Write-Host "Starting a retrospective with $command. If the command is unknown, type /retro yourself."
     Invoke-Agent 'review' $root $command $false ''
 }

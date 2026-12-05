@@ -27,9 +27,10 @@
   },
   "skills": {
     "enabled": true,
+    "source": "vendored",
     "prBody": true,
     "retroCommand": {
-      "claude": "/mattpocock-skills:retro",
+      "claude": "/retro",
       "copilot": "/retro"
     }
   }

@@ -1,0 +1,20 @@
+{
+  "source": "https://github.com/mattpocock/skills",
+  "ref": "main",
+  "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc",
+  "date": "2026-12-05",
+  "skills": [
+    "grilling",
+    "grill-me",
+    "research",
+    "domain-modeling",
+    "codebase-design",
+    "tdd",
+    "diagnosing-bugs",
+    "code-review",
+    "pr",
+    "retro",
+    "writing-for-agents",
+    "handoff"
+  ]
+}

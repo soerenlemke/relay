@@ -85,6 +85,8 @@ Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude setti
 Check ($agentFile.Contains('`tdd`')) 'skills on: build agent mentions tdd'
 Check ($agents.Contains('## Agent skills')) 'skills on: AGENTS.md has the agent skills block'
 Check (Test-Path (Join-Path $repo 'docs/agents/issue-tracker.md')) 'skills on: issue tracker doc for the skills'
+Check (Test-Path (Join-Path $repo '.claude/skills/tdd/SKILL.md')) 'skills vendored: tdd copied to .claude/skills'
+Check (Test-Path (Join-Path $repo '.claude/skills/LICENSE-mattpocock-skills')) 'skills vendored: license copied'
 
 # Second run: config kept, relay block replaced instead of duplicated, own text kept.
 [System.IO.File]::WriteAllText((Join-Path $repo 'AGENTS.md'), "# Mine`n`nKeep me.`n`n" + $agents, $utf8)
@@ -174,7 +176,8 @@ try {
     $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'ok\s+copilot') 'doctor finds copilot'
     Check ($out -match 'WARN\s+GitHub CLI not logged in') 'doctor warns about gh without login'
-    Check ($out -match 'ok\s+skills installed for claude') 'doctor finds the skills plugin'
+    Check ($out -match 'ok\s+skills vendored') 'doctor finds the vendored skills'
+    Check ($out -match 'WARN\s+skills plugin also installed for claude') 'doctor warns when skills would load twice'
     Check ($out -match 'Ready\.') 'doctor: nothing required missing'
 
     # --- task 2: logged-in gh, PR body from the pr skill, merge and clean up --
@@ -198,13 +201,24 @@ try {
     # --- retro ----------------------------------------------------------------
     & $relay retro | Out-Null
     $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
-    Check ($line -like 'claude||False|/mattpocock-skills:retro|*') 'retro starts claude with the retro command, no relay agent'
+    Check ($line -like 'claude||False|/retro|*') 'retro starts claude with /retro, no relay agent'
 
     # --- errors ---------------------------------------------------------------
     $msg = Get-ThrownMessage { & $relay ship 001 -Task 2 }
     Check ($msg -like '*No worktree*') "ship without worktree fails clearly ($msg)"
     $msg = Get-ThrownMessage { & $relay build 999 }
     Check ($msg -like '*No spec found*') "unknown spec fails clearly ($msg)"
+
+    # --- skills from plugins instead of vendored copies ---------------------------
+    Write-Host ''
+    Write-Host '# skills from plugins'
+    $config = Read-Text (Join-Path $repo 'relay.config.json') | ConvertFrom-Json
+    $config.skills.source = 'plugin'
+    [System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
+    & (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
+    Check (-not (Test-Path (Join-Path $repo '.claude/skills/tdd'))) 'plugin source: vendored copies removed'
+    $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'ok\s+skills plugin installed for claude') 'plugin source: doctor finds the plugin'
 
     # --- skills off -------------------------------------------------------------
     Write-Host ''
@@ -220,6 +234,30 @@ try {
 } finally {
     Pop-Location
 }
+
+# --- update-skills.ps1 against a fake upstream ---------------------------------
+
+Write-Host ''
+Write-Host '# update-skills'
+$upstream = Join-Path $tmp 'upstream'
+New-Item -ItemType Directory -Path (Join-Path $upstream 'skills/engineering/tdd') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $upstream 'skills/engineering/tdd/SKILL.md'), "---`nname: tdd`n---`nnew version`n", $utf8)
+[System.IO.File]::WriteAllText((Join-Path $upstream 'LICENSE'), "MIT`n", $utf8)
+Push-Location $upstream
+try {
+    Invoke-Git init -q -b main | Out-Null
+    Invoke-Git config user.name 'upstream' | Out-Null
+    Invoke-Git config user.email 'upstream@example.com' | Out-Null
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'skills' | Out-Null
+    $upstreamCommit = (Invoke-Git rev-parse HEAD | Select-Object -First 1).Trim()
+} finally { Pop-Location }
+$vendorCopy = Join-Path $tmp 'vendor-copy'
+& (Join-Path $relayRoot 'update-skills.ps1') -Source $upstream -VendorDir $vendorCopy | Out-Null
+Check ((Read-Text (Join-Path $vendorCopy 'skills/tdd/SKILL.md')).Contains('new version')) 'update-skills copies the new skill version'
+$manifest = Read-Text (Join-Path $vendorCopy 'SOURCE.json') | ConvertFrom-Json
+Check ($manifest.commit -eq $upstreamCommit) 'update-skills records the upstream commit'
+Check (Test-Path (Join-Path $vendorCopy 'LICENSE')) 'update-skills copies the license'
 
 Write-Host ''
 if ($script:failures -eq 0) {

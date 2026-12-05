@@ -16,11 +16,14 @@
   acceptance criteria in its PR.
 - **Review is separate from build.** A stronger model checks the cheap model's
   work and drafts feedback; the human decides.
-- **Skills are an optional layer.** mattpocock/skills are installed with each
-  tool's own plugin mechanism, not copied. Agents get "use if available"
-  hints, relay writes the per-repo docs the skills expect, and every step has
-  a fallback. Skills with their own issue-tracker planning flow are left out
-  so there is only one process.
+- **Skills are an optional, vendored layer.** relay ships a pinned copy of
+  selected mattpocock/skills and copies it into `.claude/skills` (read by
+  Copilot CLI and Claude Code), so no plugin marketplace is needed.
+  `update-skills.ps1` pulls a newer upstream version; `SOURCE.json` records the
+  commit. Plugins remain an alternative (`skills.source`). Agents get "use if
+  available" hints, relay writes the per-repo docs the skills expect, and every
+  step has a fallback. Skills with their own issue-tracker planning flow are
+  left out so there is only one process.
 - **Every optional part degrades.** No gh: PR link instead of PR. No skills:
   plain agents and PR body. `relay doctor` shows which mode a repo is in.
 - **Windows PowerShell 5.1 compatible.** Company machines often have nothing
@@ -36,8 +39,7 @@
 - Web search for research may be blocked behind corporate proxies.
 - The slash command for user-invoked skills (`retro`) differs between tools
   and plugin versions; it is configurable in `skills.retroCommand`.
-- Plugin marketplaces on github.com may be blocked in companies; then set
-  `skills.enabled` to `false` or install the skills from an internal mirror.
+- Vendored skills are only as fresh as the last `update-skills.ps1` run.
 
 ## Roadmap
 
