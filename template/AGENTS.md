@@ -1,7 +1,7 @@
 <!-- relay:begin -->
 ## Agent workflow (relay)
 
-This repository uses a spec-driven agent workflow. See `docs/WORKFLOW.md`.
+This repository uses a spec-driven agent workflow. See `docs/RELAY.md`.
 
 1. **Research** (agent `research`) investigates and writes a spec to
    `docs/specs/NNN-short-name.md`. It never changes source code.
