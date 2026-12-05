@@ -162,7 +162,8 @@ $allow = @('Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Edit(docs/**)',
            'Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git log:*)')
 $allow += @($config.shellAllow | ForEach-Object { "Bash($($_):*)" })
 if ($skillsOn) { $allow += 'Skill' }
-$deny = @('Read(.env)', 'Read(.env.*)', 'Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git merge:*)')
+$deny = @('Read(.env)', 'Read(.env.*)', 'Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git merge:*)',
+          'Bash(git rebase:*)', 'Bash(git reset:*)')
 
 $settingsPath = Join-Path $target '.claude/settings.json'
 $settings = $null

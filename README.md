@@ -1,5 +1,7 @@
 # relay
 
+[![smoke](https://github.com/soerenlemke/relay/actions/workflows/smoke.yml/badge.svg)](https://github.com/soerenlemke/relay/actions/workflows/smoke.yml)
+
 **Spec-driven AI development with human checkpoints. Works with GitHub Copilot
 alone (including GitHub Enterprise), with Claude Code, or a mix of both.**
 
@@ -24,6 +26,16 @@ research  ->  build  ->  review  ->  ship
 
 One task = one worktree = one branch = one pull request.
 
+A typical task in `relay run`:
+
+```
+build agent works ......... "Next: type /exit to start the review."
+review agent checks ....... verdict: needs changes, plus a feedback prompt
+[s]hip / [f]eedback / [q]uit
+f  -> the feedback goes to a new build session automatically, then review again
+s  -> commit, push, pull request, merge, worktree removed
+```
+
 ## Why
 
 - **Cost**: the expensive model thinks (spec, review), a cheap model types
@@ -32,10 +44,13 @@ One task = one worktree = one branch = one pull request.
   passes a human.
 - **Enterprise-friendly**: runs entirely on GitHub Copilot and GitHub
   Enterprise if that is all you have.
+- **Measurable**: optional logging shows which tools and skills each agent
+  session really used.
 
 ## Requirements
 
-- git, PowerShell (Windows PowerShell 5.1 or PowerShell 7)
+- git, PowerShell (Windows PowerShell 5.1, or PowerShell 7 on Windows and
+  Linux; macOS should work but is untested)
 - [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli)
   and/or [Claude Code](https://code.claude.com)
 - Optional: [GitHub CLI](https://cli.github.com) for pull requests and merging
@@ -49,7 +64,7 @@ simpler behaviour.
 ## Install into a repository
 
 ```powershell
-git clone https://github.com/<you>/relay
+git clone https://github.com/soerenlemke/relay
 .\relay\install.ps1 -Path C:\dev\my-repo            # detects rust, dotnet, node, python
 .\relay\install.ps1 -Path C:\dev\my-repo -Preset dotnet
 ```
@@ -83,7 +98,9 @@ Running `install.ps1` again updates the managed files and keeps your config.
     "source": "vendored",
     "prBody": true,
     "retroCommand": { "claude": "/retro", "copilot": "/retro" }
-  }
+  },
+  "logging": { "enabled": false },
+  "copilot": { "excludedTools": ["run_dynamic_workflow"] }
 }
 ```
 
@@ -97,6 +114,9 @@ Running `install.ps1` again updates the managed files and keeps your config.
   Rust preset uses it to share one build cache across all worktrees.
 
 - `skills`: see [Skills](#skills-optional).
+- `logging`: see [Logging](#logging-do-the-agents-use-the-skills).
+- `copilot.excludedTools`: tools Copilot CLI should not even see
+  (`--excluded-tools`). The default hides one that made small models loop.
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
@@ -213,9 +233,22 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 # read and approve the spec, commit and push
 .\scripts\relay.ps1 run 001                             # build, review, ship task by task
 .\scripts\relay.ps1 status                              # specs, progress, open worktrees
+.\scripts\relay.ps1 log                                 # what the agents did (with -Log)
+.\scripts\relay.ps1 retro                               # improve the agent setup
 ```
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
+
+## Safety
+
+- Agents cannot commit, push, merge, rebase or reset: these are denied for
+  Copilot (`--deny-tool`) and Claude Code (`.claude/settings.json`). relay's
+  script does the git work after you confirm.
+- The review agent cannot write files; its sub-agent (`review-helper`) is
+  read-only as well.
+- Agents work in a separate worktree, never in your main folder.
+- Read the diff before you ship. relay lists open acceptance items and asks
+  before shipping a task with unchecked boxes.
 
 ## What gets installed
 
@@ -246,8 +279,13 @@ pwsh -File tests/smoke.ps1
 
 ## Status
 
-Early. The workflow was developed on a Rust project with Claude Code
-(research, review) and Copilot Free (build). See [docs/DESIGN.md](docs/DESIGN.md)
+Early, but used for real work. relay was developed on
+[crumbs](https://github.com/soerenlemke/crumbs), a Rust CLI and terminal
+viewer, with Claude Code (research, review) and Copilot Free (build); its
+`docs/specs/` show what relay specs look like in practice.
+
+Issues and pull requests are welcome. Please run `tests/smoke.ps1` before
+opening a pull request. See [docs/DESIGN.md](docs/DESIGN.md)
 for decisions, known limits and the roadmap.
 
 ## License

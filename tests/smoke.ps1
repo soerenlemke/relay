@@ -82,6 +82,7 @@ Check ($agents.Contains('- Test: `cargo test`')) 'AGENTS.md lists the test comma
 $settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Json
 Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude settings allow cargo'
 Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
+Check (@($settings.permissions.deny) -contains 'Bash(git reset:*)') 'claude settings deny git reset'
 Check ($agentFile.Contains('`tdd`')) 'skills on: build agent mentions tdd'
 $reviewAgent = Read-Text (Join-Path $repo '.claude/agents/review.md')
 Check ($reviewAgent -match "tools: Read, Glob, Grep, Bash, Skill, Agent\(review-helper\)`n") 'skills on: claude review agent may use skills and the review helper'
