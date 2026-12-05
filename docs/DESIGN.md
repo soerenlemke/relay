@@ -44,12 +44,19 @@
 - The slash command for user-invoked skills (`retro`) differs between tools
   and plugin versions; it is configurable in `skills.retroCommand`.
 - Vendored skills are only as fresh as the last `update-skills.ps1` run.
+- Skill logging relies on PostToolUse hooks. The name of the skill tool and
+  its input field are not documented in the same way by both tools, so the
+  hook matches loosely (tool name contains "skill", or a `SKILL.md` read).
+  The raw entries in `.relay/logs/tools.jsonl` are kept for checking.
+- The logging hook lives in `.claude/settings.local.json` only while a relay
+  session runs. If relay is killed hard, remove the file by hand.
 
 ## Roadmap
 
 - [ ] Test on a .NET repository with Copilot only (GitHub Enterprise)
 - [x] `relay status`: show specs, open tasks, worktrees
 - [x] `relay doctor` and optional skills (mattpocock/skills)
+- [x] Optional logging: tool calls and skills per session (`-Log`, `relay log`)
 - [ ] Bitbucket / GitLab support for `ship`
 - [ ] Cross-platform CLI (single binary) instead of PowerShell
 - [ ] Org-wide rollout via `.github-private` agents

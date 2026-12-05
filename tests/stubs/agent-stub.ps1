@@ -35,6 +35,31 @@ if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
 
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
+# Logging on: imitate the tool hook the real CLIs run from
+# .claude/settings.local.json. The review agent "uses" the code-review skill:
+# Claude Code via its skill tool (snake_case payload), Copilot CLI by reading
+# the SKILL.md file (camelCase payload, toolArgs as a JSON string).
+$localSettings = Join-Path (Get-Location) '.claude/settings.local.json'
+if ($role -and (Test-Path $localSettings)) {
+    $hooks = ([System.IO.File]::ReadAllText($localSettings, $utf8) | ConvertFrom-Json).hooks.PostToolUse
+    foreach ($h in @($hooks)) {
+        $command = [string]$h.hooks[0].command
+        if ($command -notmatch '^(\S+) .*-File "([^"]+)"') { continue }
+        $hookExe = $Matches[1]
+        $hookScript = $Matches[2]
+        $payloads = @()
+        if ($Tool -eq 'claude') {
+            $payloads += '{"session_id":"cs1","transcript_path":"/tmp/cs1.jsonl","tool_name":"Read","tool_input":{"file_path":"src/main.rs"}}'
+            if ($role -eq 'review') { $payloads += '{"session_id":"cs1","transcript_path":"/tmp/cs1.jsonl","tool_name":"Skill","tool_input":{"skill":"code-review"}}' }
+        } else {
+            $payloads += '{"sessionId":"cp1","toolName":"view","toolArgs":"{\"path\":\"src/main.rs\"}"}'
+            if ($role -eq 'review') { $payloads += '{"sessionId":"cp1","toolName":"view","toolArgs":"{\"path\":\".claude\\\\skills\\\\code-review\\\\SKILL.md\"}"}' }
+        }
+        # A separate process, like the real CLIs: the hook reads its stdin.
+        foreach ($payload in $payloads) { $payload | & $hookExe -NoProfile -ExecutionPolicy Bypass -File $hookScript }
+    }
+}
+
 if ($role -eq 'research') {
     $spec = @(
         '# 001 - Demo feature', '',

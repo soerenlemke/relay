@@ -35,5 +35,8 @@
       "claude": "/retro",
       "copilot": "/retro"
     }
+  },
+  "logging": {
+    "enabled": false
   }
 }

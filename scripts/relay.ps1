@@ -16,12 +16,14 @@
 #   .\scripts\relay.ps1 status                           specs, open tasks, worktrees
 #   .\scripts\relay.ps1 doctor                           what works, what is missing
 #   .\scripts\relay.ps1 retro                            improve the agent setup (skills)
+#   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
+#   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'.
@@ -31,7 +33,11 @@ param(
     [int]$Task = 0,
     [switch]$Continue,
     [switch]$Merge,
-    [switch]$Yes
+    [switch]$Yes,
+    # Log tool calls and skills of the agent sessions in .relay/logs.
+    [switch]$Log,
+    # For 'log': how many sessions to show.
+    [int]$Last = 10
 )
 $ErrorActionPreference = 'Stop'
 
@@ -49,8 +55,16 @@ $config = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
 $mainBranch = 'main'
 if ($config.mainBranch) { $mainBranch = $config.mainBranch }
+# Logging: on with -Log or "logging": { "enabled": true } in the config.
+$logOn = [bool]$Log -or [bool]($config.logging -and $config.logging.enabled)
+$logDir = $null
+# Spec and task of the current command, used to name log sessions.
+$script:ctxSpec = ''
+$script:ctxTask = 0
+
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
+$logDir = Join-Path $root '.relay/logs'
 $repoName = Split-Path $root -Leaf
 $parent   = Split-Path $root -Parent
 
@@ -115,10 +129,85 @@ function Get-CopilotPermissions([string]$role) {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+function Add-LogRecord([string]$file, $record) {
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $line = ($record | ConvertTo-Json -Compress -Depth 5) + "`n"
+    [System.IO.File]::AppendAllText((Join-Path $logDir $file), $line, (New-Object System.Text.UTF8Encoding $false))
+}
+
+# Starts logging for one agent session: names it, puts the tool-call hook into
+# .claude/settings.local.json of the working folder (Claude Code and Copilot
+# CLI both read that file) and records the start. Returns $null when logging
+# is off. Stop-AgentLog restores the settings file exactly as it was.
+function Start-AgentLog([string]$label, [string]$role, [string]$workdir) {
+    if (-not $logOn) { return $null }
+    $id = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$label"
+    if ($script:ctxSpec) { $id += "-$($script:ctxSpec)-t$($script:ctxTask)" }
+    $env:RELAY_LOG_DIR = $logDir
+    $env:RELAY_SESSION = $id
+
+    $settingsDir = Join-Path $workdir '.claude'
+    $settingsPath = Join-Path $settingsDir 'settings.local.json'
+    $original = $null
+    if (Test-Path $settingsPath) { $original = [System.IO.File]::ReadAllText($settingsPath) }
+    $settings = New-Object PSObject
+    if ($original) { $settings = $original | ConvertFrom-Json }
+
+    $psExe = 'pwsh'
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { $psExe = 'powershell' }
+    $hookPath = Join-Path $root 'scripts/relay-hook.ps1'
+    $entry = [pscustomobject][ordered]@{
+        matcher = ''
+        hooks   = @([pscustomobject][ordered]@{ type = 'command'; command = "$psExe -NoProfile -ExecutionPolicy Bypass -File `"$hookPath`"" })
+    }
+    if (-not $settings.hooks) { $settings | Add-Member -NotePropertyName hooks -NotePropertyValue (New-Object PSObject) -Force }
+    $post = @()
+    if ($settings.hooks.PostToolUse) { $post = @($settings.hooks.PostToolUse) }
+    $settings.hooks | Add-Member -NotePropertyName PostToolUse -NotePropertyValue (@($post) + $entry) -Force
+    if (-not (Test-Path $settingsDir)) { New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
+
+    $cfg = $config.roles.$role
+    Add-LogRecord 'sessions.jsonl' ([pscustomobject][ordered]@{
+        event = 'start'; session = $id; label = $label; role = $role
+        provider = $cfg.provider; model = $cfg.model; workdir = $workdir
+        spec = $script:ctxSpec; task = $script:ctxTask; time = (Get-Date).ToString('o')
+    })
+    Write-Host "Logging this session as $id"
+    return @{ id = $id; settingsPath = $settingsPath; original = $original; start = Get-Date }
+}
+
+function Stop-AgentLog($log, $exitCode) {
+    if (-not $log) { return }
+    if ($null -eq $log.original) {
+        if (Test-Path $log.settingsPath) { Remove-Item -Force $log.settingsPath }
+    } else {
+        [System.IO.File]::WriteAllText($log.settingsPath, $log.original)
+    }
+    Add-LogRecord 'sessions.jsonl' ([pscustomobject][ordered]@{
+        event = 'end'; session = $log.id; exitCode = $exitCode
+        seconds = [int]((Get-Date) - $log.start).TotalSeconds; time = (Get-Date).ToString('o')
+    })
+    Remove-Item env:RELAY_SESSION -ErrorAction SilentlyContinue
+    Remove-Item env:RELAY_LOG_DIR -ErrorAction SilentlyContinue
+}
+
+function Get-TranscriptArgs($log, [string]$provider) {
+    # Copilot CLI writes the whole session as Markdown; Claude Code keeps its
+    # own transcript, whose path the hook records.
+    if ($log -and $provider -eq 'copilot') { return @('--share', (Join-Path $logDir "$($log.id).md")) }
+    return @()
+}
+
 # Starts the agent for a role with the provider and model from the config.
 # Returns when the human ends the session (/exit).
 # $agentName '' starts the tool without a relay agent (used by retro).
-function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume, [string]$agentName = $role) {
+function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume, [string]$agentName = $role, [string]$label = '') {
+    if (-not $label) { $label = $role }
     $cfg = $config.roles.$role
     if (-not $cfg) { throw "Role '$role' missing in relay.config.json." }
     $model = $cfg.model
@@ -143,12 +232,19 @@ function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$r
         throw "Unknown provider '$($cfg.provider)' for role '$role'. Use 'copilot' or 'claude'."
     }
 
+    $agentLog = Start-AgentLog $label $role $workdir
+    $cliArgs += @(Get-TranscriptArgs $agentLog $cfg.provider)
+
     Write-Host ""
     Write-Host "[$role] $exe in $workdir"
     Write-Host "Type /exit when you are done."
     Write-Host ""
     Push-Location $workdir
-    try { & $exe @cliArgs } finally { Pop-Location }
+    $global:LASTEXITCODE = 0
+    try { & $exe @cliArgs } finally {
+        Pop-Location
+        Stop-AgentLog $agentLog $LASTEXITCODE
+    }
 }
 
 
@@ -190,7 +286,7 @@ function Get-SkillHash([string]$dir) {
 
 # Runs one prompt non-interactively with the tool and model of a role, without
 # a relay agent persona. Used for small jobs such as writing a PR body.
-function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt) {
+function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [string]$label = 'once') {
     $cfg = $config.roles.$role
     $model = $cfg.model
     if ($cfg.provider -eq 'copilot') {
@@ -203,8 +299,17 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt) {
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         $exe = 'claude'
     }
+    $agentLog = Start-AgentLog $label $role $workdir
+    $cliArgs += @(Get-TranscriptArgs $agentLog $cfg.provider)
+    $result = $null
     Push-Location $workdir
-    try { return Invoke-Quiet $exe $cliArgs } finally { Pop-Location }
+    try { $result = Invoke-Quiet $exe $cliArgs } finally {
+        Pop-Location
+        $code = 1
+        if ($result) { $code = $result.code }
+        Stop-AgentLog $agentLog $code
+    }
+    return $result
 }
 
 # Writes a PR body with the pr skill. Returns the file path, or '' when the
@@ -217,7 +322,7 @@ function New-PrBody([string]$worktree, [string]$specName, [int]$task) {
     $prompt = "Write the pull request body for the changes on this branch compared to $mainBranch " +
               "(task $task of docs/specs/$specName). Use the pr skill if it is available. " +
               "Write only the body as Markdown to $relative and do not change any other file."
-    $result = Invoke-AgentOnce 'review' $worktree $prompt
+    $result = Invoke-AgentOnce 'review' $worktree $prompt 'prbody'
     if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
     Write-Host "No PR body was written (exit code $($result.code)); using a plain body."
     return ''
@@ -235,6 +340,7 @@ function Invoke-RelayResearch {
 }
 
 function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
+    $script:ctxSpec = $spec; $script:ctxTask = $task
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $branch   = Get-Branch $specFile $task
@@ -270,6 +376,7 @@ function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
 }
 
 function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
+    $script:ctxSpec = $spec; $script:ctxTask = $task
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     if (-not (Test-Path $worktree)) { throw "No worktree $worktree. Run build first." }
@@ -281,6 +388,7 @@ function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
 }
 
 function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
+    $script:ctxSpec = $spec; $script:ctxTask = $task
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $branch   = Get-Branch $specFile $task
@@ -484,6 +592,9 @@ function Invoke-RelayDoctor {
         Report 'info' 'skills disabled in relay.config.json'
     }
 
+    if ($logOn) { Report 'info' 'logging on: sessions and skills in .relay/logs (relay.ps1 log)' }
+    else { Report 'info' 'logging off: add -Log to a command or set logging.enabled' }
+
     Write-Host ""
     if ($script:fails -eq 0) { Write-Host "Ready."; return $true }
     Write-Host "$($script:fails) required item(s) missing."
@@ -496,7 +607,50 @@ function Invoke-RelayRetro {
     $command = '/retro'
     if ($config.skills.retroCommand -and $config.skills.retroCommand.$provider) { $command = $config.skills.retroCommand.$provider }
     Write-Host "Starting a retrospective with $command. If the command is unknown, type /retro yourself."
-    Invoke-Agent 'review' $root $command $false ''
+    Invoke-Agent 'review' $root $command $false '' 'retro'
+}
+
+# Shows the last logged sessions: tool calls, skills used, and whether the
+# skills expected for the role were used.
+function Invoke-RelayLog([int]$last) {
+    $sessionsFile = Join-Path $logDir 'sessions.jsonl'
+    if (-not (Test-Path $sessionsFile)) {
+        Write-Host "No logs yet. Add -Log to a command, or set logging.enabled in relay.config.json."
+        return
+    }
+    $records = @(Get-Content $sessionsFile -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+    $tools = @()
+    $toolsFile = Join-Path $logDir 'tools.jsonl'
+    if (Test-Path $toolsFile) { $tools = @(Get-Content $toolsFile -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }) }
+
+    $expect = @{ research = @(); build = @('tdd'); review = @('code-review'); prbody = @('pr'); retro = @('retro') }
+    if ($config.logging -and $config.logging.expect) {
+        foreach ($prop in $config.logging.expect.PSObject.Properties) { $expect[$prop.Name] = @($prop.Value) }
+    }
+
+    $starts = @($records | Where-Object { $_.event -eq 'start' } | Select-Object -Last $last)
+    foreach ($s in $starts) {
+        $end = $records | Where-Object { $_.event -eq 'end' -and $_.session -eq $s.session } | Select-Object -First 1
+        $calls = @($tools | Where-Object { $_.relaySession -eq $s.session })
+        $used = @($calls | Where-Object { $_.skill } | ForEach-Object { $_.skill } | Select-Object -Unique)
+        $duration = ''
+        if ($end) { $duration = "$($end.seconds)s" }
+
+        Write-Host ""
+        Write-Host "$($s.session)  [$($s.provider) $($s.model)] $duration"
+        Write-Host "  tool calls: $($calls.Count)   skills used: $(if ($used.Count) { $used -join ', ' } else { 'none' })"
+        if ($calls.Count -eq 0) { Write-Host "  WARN  no tool calls recorded: the hook may not be supported by this tool or version" }
+        if ($s.label -and $skillsOn -and $expect.ContainsKey($s.label)) {
+            foreach ($skill in $expect[$s.label]) {
+                if ($used -contains $skill) { Write-Host "  ok    expected skill $skill was used" }
+                elseif ($calls.Count -gt 0) { Write-Host "  MISS  expected skill $skill was not used" }
+            }
+        }
+        $share = Join-Path $logDir "$($s.session).md"
+        if (Test-Path $share) { Write-Host "  transcript: $share" }
+        $claudeTranscript = $calls | Where-Object { $_.transcript } | Select-Object -First 1
+        if ($claudeTranscript) { Write-Host "  transcript: $($claudeTranscript.transcript)" }
+    }
 }
 
 function Invoke-RelayRun([string]$spec, [int]$task) {
@@ -557,4 +711,5 @@ switch ($Command) {
     'status'   { Invoke-RelayStatus }
     'doctor'   { if (-not (Invoke-RelayDoctor)) { exit 1 } }
     'retro'    { Invoke-RelayRetro }
+    'log'      { Invoke-RelayLog $Last }
 }

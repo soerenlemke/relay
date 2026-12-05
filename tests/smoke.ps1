@@ -184,6 +184,36 @@ try {
     Check ($line -like '*--model sonnet*') 'review uses the configured model'
     Check ($line -like "*|$worktree|*") 'review runs inside the worktree'
 
+    # --- logging --------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# logging'
+    $out = (& $relay log 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'No logs yet') 'log without logs explains how to turn logging on'
+    & $relay review 001 -Task 1 -Log | Out-Null
+    Check (-not (Test-Path (Join-Path $worktree '.claude/settings.local.json'))) 'logging: hook settings removed after the session'
+    $toolsLog = Join-Path $repo '.relay/logs/tools.jsonl'
+    Check (Test-Path $toolsLog) 'logging: tool calls logged in the main repo'
+    $out = (& $relay log 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'review-001-t1') 'log lists the review session'
+    Check ($out -match 'skills used: code-review') 'log: claude skill tool call counted'
+    Check ($out -match 'ok\s+expected skill code-review') 'log: expected review skill found'
+    Check ($out -match 'transcript: /tmp/cs1.jsonl') 'log: claude transcript path shown'
+
+    # Copilot: skill read from SKILL.md, transcript via --share, existing local settings kept.
+    $localSettings = Join-Path $worktree '.claude/settings.local.json'
+    [System.IO.File]::WriteAllText($localSettings, '{"permissions":{"allow":["Bash(ls:*)"]}}', $utf8)
+    $before = Read-Text $localSettings
+    & $relay build 001 -Task 1 -Continue -Log | Out-Null
+    Check ((Read-Text $localSettings) -eq $before) 'logging: own settings.local.json restored unchanged'
+    Remove-Item $localSettings
+    $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
+    Check ($line -like '*--share*build-001-t1.md*') 'logging: copilot writes its transcript with --share'
+    $out = (& $relay log 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'MISS\s+expected skill tdd') 'log: missing build skill reported'
+    $tools = @(Get-Content $toolsLog | ForEach-Object { $_ | ConvertFrom-Json })
+    Check (@($tools | Where-Object { $_.toolSession -eq 'cp1' }).Count -ge 1) 'logging: copilot camelCase payload parsed'
+    Check ((Read-Text (Join-Path $repo '.gitignore')) -match '/\.relay/') 'install: logs ignored by git'
+
     # --- ship -----------------------------------------------------------------
     Write-Host ''
     Write-Host '# ship'

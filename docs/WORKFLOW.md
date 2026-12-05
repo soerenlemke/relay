@@ -54,7 +54,11 @@ folder to your editor and opening its git panel.
 .\scripts\relay.ps1 status    # specs, tasks done, next task, open worktrees
 .\scripts\relay.ps1 doctor    # required tools (FAIL) and optional ones (WARN)
 .\scripts\relay.ps1 retro     # retrospective on the agent setup (needs skills)
+.\scripts\relay.ps1 log       # logged sessions: tool calls, skills used vs expected
 ```
+
+Add `-Log` to `run`, `build`, `review` or `research` to log that run. Logs and
+Copilot transcripts go to `.relay/logs/` (not committed).
 
 Skills live in `.claude/skills/` and are managed by relay. To update them,
 run `update-skills.ps1` in the relay repository and `install.ps1` again here.

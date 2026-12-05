@@ -173,6 +173,17 @@ if ($skillsOn) {
     Write-File 'docs/agents/domain.md' (Read-Source 'template/docs/agents/domain.md')
 }
 Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
+Write-File 'scripts/relay-hook.ps1' (Read-Source 'scripts/relay-hook.ps1')
+
+# Logs and the per-session hook settings stay out of git.
+$gitignorePath = Join-Path $target '.gitignore'
+$gitignore = ''
+if (Test-Path $gitignorePath) { $gitignore = [System.IO.File]::ReadAllText($gitignorePath, $utf8) -replace "`r`n", "`n" }
+$missing = @('/.relay/', '/.claude/settings.local.json') | Where-Object { -not ($gitignore -split "`n" -contains $_) }
+if ($missing) {
+    $add = "`n# relay: logs and local agent settings`n" + (($missing) -join "`n") + "`n"
+    Write-File '.gitignore' ($gitignore.TrimEnd() + "`n" + $add)
+}
 
 # --- Vendored skills in .claude/skills (managed) ------------------------------
 # Copilot CLI and Claude Code both read project skills from .claude/skills.

@@ -174,6 +174,37 @@ If a skill is missing, agents continue without it. If writing the PR body
 fails, `ship` uses a plain body. Set `skills.enabled` to `false` to turn all of
 it off.
 
+## Logging: do the agents use the skills?
+
+Add `-Log` to any agent command (`run`, `build`, `review`, `research`,
+`retro`), or set `"logging": { "enabled": true }` in `relay.config.json`:
+
+```powershell
+.\scripts\relay.ps1 run 001 -Log
+.\scripts\relay.ps1 log            # last 10 sessions; -Last 30 for more
+```
+
+For each agent session relay puts a tool-call hook into
+`.claude/settings.local.json` of the working folder (Claude Code and Copilot
+CLI both read it) and restores the file afterwards. The hook,
+`scripts/relay-hook.ps1`, appends every tool call to `.relay/logs/tools.jsonl`
+and notes the skill when the agent calls its skill tool or reads a
+`skills/<name>/SKILL.md`. `relay log` then shows per session:
+
+```
+20261205-101500-review-001-t1  [claude sonnet] 312s
+  tool calls: 41   skills used: code-review
+  ok    expected skill code-review was used
+  transcript: C:\Users\you\.claude\projects\...\cs1.jsonl
+```
+
+Expected skills per role: build `tdd`, review `code-review`, PR body `pr`,
+retro `retro`. Change them with `logging.expect`, e.g.
+`"expect": { "build": ["tdd"], "research": ["grilling"] }`.
+Copilot sessions are also saved as Markdown with `--share` next to the logs.
+`.relay/` is ignored by git. If a tool or version does not run the hook,
+`relay log` says "no tool calls recorded" instead of guessing.
+
 ## Usage
 
 ```powershell
@@ -198,7 +229,8 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 | `docs/specs/_TEMPLATE.md`, `docs/RELAY.md` | yes |
 | `docs/agents/issue-tracker.md`, `docs/agents/domain.md` (skills on) | yes |
 | `.claude/skills/<skill>/` (skills on, source `vendored`) | yes |
-| `scripts/relay.ps1` | yes |
+| `scripts/relay.ps1`, `scripts/relay-hook.ps1` | yes |
+| `.gitignore` | adds `/.relay/` and `/.claude/settings.local.json` if missing |
 
 ## Development
 
