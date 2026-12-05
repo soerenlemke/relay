@@ -754,7 +754,7 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
 
         $next = Get-NextTask $spec
         if ($next -eq 0) { Write-Host "All tasks of spec $spec are done."; return }
-        $answer = Read-Host "Continue with task $next? [y/N]"
+        $answer = Read-Host "Continue with task ${next}? [y/N]"
         if ($answer -ne 'y') { Write-Host "Stopped. Resume with: .\scripts\relay.ps1 run $spec"; return }
         $task = $next
     }
