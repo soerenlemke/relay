@@ -133,12 +133,27 @@ foreach ($role in $roles.Keys) {
     $claudeTools = $info.claude
     # An explicit tool list hides the Skill tool unless it is named.
     if ($skillsOn -and $claudeTools -match '^tools: ') { $claudeTools = $claudeTools -replace '^(tools: [^\r\n]*)', '$1, Skill' }
+    # code-review runs its checks in sub-agents; the review agent may only
+    # start the read-only review-helper, so nothing it starts can edit files.
+    if ($skillsOn -and $role -eq 'review') { $claudeTools = $claudeTools -replace '^(tools: [^\r\n]*)', '$1, Agent(review-helper)' }
     if ($claudeTools) { $claudeHead += "$claudeTools`n" }
     $roleCfg = $config.roles.$role
     if ($roleCfg -and $roleCfg.provider -eq 'claude' -and $roleCfg.model -and $roleCfg.model -ne 'auto') {
         $claudeHead += "model: $($roleCfg.model)`n"
     }
     Write-File ".claude/agents/$role.md" ($claudeHead + "---`n`n$body`n")
+}
+
+# Read-only sub-agent for skills that split a review into parallel checks.
+$helperPath = '.claude/agents/review-helper.md'
+if ($skillsOn) {
+    $helperHead = "---`nname: review-helper`ndescription: Read-only helper of the review agent. Checks a diff along one axis (for example coding standards or the spec) and reports findings. Never edits files.`ntools: Read, Glob, Grep, Bash`ndisallowedTools: Write, Edit`n"
+    $reviewCfg = $config.roles.review
+    if ($reviewCfg -and $reviewCfg.provider -eq 'claude' -and $reviewCfg.model -and $reviewCfg.model -ne 'auto') { $helperHead += "model: $($reviewCfg.model)`n" }
+    Write-File $helperPath ($helperHead + "---`n`n" + (Read-Source 'template/agents/review-helper.md').Trim() + "`n")
+} elseif (Test-Path (Join-Path $target $helperPath)) {
+    Remove-Item -Force (Join-Path $target $helperPath)
+    Write-Host "  removed $helperPath (skills off)"
 }
 
 # --- .claude/settings.json (merge, keep user entries) ----------------------

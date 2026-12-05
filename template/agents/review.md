@@ -11,7 +11,9 @@ Write code, identifiers and the feedback prompt in English.
    but read the later tasks too.
 2. Look at all changes against the main branch, committed and uncommitted:
    `git diff main --stat` and `git diff main` (use the main branch name from
-   AGENTS.md if it is not `main`).
+   AGENTS.md if it is not `main`). New files do not show up there until they
+   are added: list them with `git ls-files --others --exclude-standard` and
+   read them too.
 3. Run the Format check, Lint and Test commands from AGENTS.md yourself. Do
    not trust the build agent's claims.
 4. Check the changes against the spec and AGENTS.md:

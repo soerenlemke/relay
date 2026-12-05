@@ -84,7 +84,9 @@ Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude setting
 Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
 Check ($agentFile.Contains('`tdd`')) 'skills on: build agent mentions tdd'
 $reviewAgent = Read-Text (Join-Path $repo '.claude/agents/review.md')
-Check ($reviewAgent -match "tools: Read, Glob, Grep, Bash, Skill`n") 'skills on: claude review agent may use the Skill tool'
+Check ($reviewAgent -match "tools: Read, Glob, Grep, Bash, Skill, Agent\(review-helper\)`n") 'skills on: claude review agent may use skills and the review helper'
+$helper = Join-Path $repo '.claude/agents/review-helper.md'
+Check ((Test-Path $helper) -and ((Read-Text $helper) -match "tools: Read, Glob, Grep, Bash`ndisallowedTools: Write, Edit")) 'skills on: read-only review helper installed'
 Check ((Read-Text (Join-Path $repo '.claude/agents/research.md')) -match 'tools: .*, Skill') 'skills on: claude research agent may use the Skill tool'
 Check (@($settings.permissions.allow) -contains 'Skill') 'skills on: Skill tool allowed in claude settings'
 Check ($agents.Contains('## Agent skills')) 'skills on: AGENTS.md has the agent skills block'
@@ -325,6 +327,7 @@ try {
     Check (-not (Read-Text (Join-Path $repo '.github/agents/build.agent.md')).Contains('## Skills')) 'skills off: no skills section in agents'
     Check (-not (Read-Text (Join-Path $repo 'AGENTS.md')).Contains('## Agent skills')) 'skills off: no agent skills block'
     Check (-not (Read-Text (Join-Path $repo '.claude/agents/review.md')).Contains('Skill')) 'skills off: no Skill tool in claude agents'
+    Check (-not (Test-Path (Join-Path $repo '.claude/agents/review-helper.md'))) 'skills off: review helper removed'
     $msg = Get-ThrownMessage { & $relay retro }
     Check ($msg -like '*needs skills*') "skills off: retro explains why it cannot run ($msg)"
 } finally {

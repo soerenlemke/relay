@@ -225,6 +225,7 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 | `AGENTS.md` | only the block between `relay:begin` and `relay:end` |
 | `.github/agents/{research,build,review}.agent.md` | yes |
 | `.claude/agents/{research,build,review}.md` | yes |
+| `.claude/agents/review-helper.md` (skills on) | yes, read-only sub-agent for `code-review` |
 | `.claude/settings.json` | relay entries are merged in, yours are kept |
 | `docs/specs/_TEMPLATE.md`, `docs/RELAY.md` | yes |
 | `docs/agents/issue-tracker.md`, `docs/agents/domain.md` (skills on) | yes |
