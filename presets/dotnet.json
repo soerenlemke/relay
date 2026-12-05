@@ -1,0 +1,30 @@
+{
+  "mainBranch": "main",
+  "github": {
+    "host": ""
+  },
+  "commands": {
+    "format": "dotnet format",
+    "formatCheck": "dotnet format --verify-no-changes",
+    "lint": "dotnet build -warnaserror",
+    "test": "dotnet test"
+  },
+  "shellAllow": [
+    "dotnet"
+  ],
+  "env": {},
+  "roles": {
+    "research": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "build": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "review": {
+      "provider": "copilot",
+      "model": "auto"
+    }
+  }
+}

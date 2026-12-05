@@ -1,0 +1,28 @@
+{
+  "mainBranch": "main",
+  "github": {
+    "host": ""
+  },
+  "commands": {
+    "format": "echo 'set format command in relay.config.json'",
+    "formatCheck": "echo 'set formatCheck command'",
+    "lint": "echo 'set lint command'",
+    "test": "echo 'set test command'"
+  },
+  "shellAllow": [],
+  "env": {},
+  "roles": {
+    "research": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "build": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "review": {
+      "provider": "copilot",
+      "model": "auto"
+    }
+  }
+}

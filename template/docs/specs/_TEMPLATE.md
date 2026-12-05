@@ -1,0 +1,44 @@
+# NNN - <Short title>
+
+**Status:** draft | approved | in progress | done
+**Research note:** docs/research/NNN-short-name.md
+
+## Goal
+
+<One or two sentences: what should be true when this is done, and why.>
+
+## Out of scope
+
+- <What this spec explicitly does NOT cover.>
+
+## Context
+
+<What the implementer needs to know about the existing code: relevant
+modules, patterns to follow, constraints. Link files by path.>
+
+## Tasks
+
+Each task is small and independently reviewable. Tasks are done in order.
+Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it.
+
+### [ ] Task 1 - <title>
+
+- **Files:** `path/to/file` (modify), `path/to/new_file` (create)
+- **Do:** <precise description of the change>
+- **Acceptance:**
+  - [ ] <command that must pass, e.g. a filtered test run>
+  - [ ] <observable behavior>
+
+### [ ] Task 2 - <title>
+
+- **Files:**
+- **Do:**
+- **Acceptance:**
+
+## Open questions
+
+- <Anything the research could not settle. Resolve before approving.>
+
+## Implementation notes
+
+<!-- The build agent appends one line per finished task. -->

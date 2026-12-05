@@ -1,0 +1,31 @@
+{
+  "mainBranch": "main",
+  "github": {
+    "host": ""
+  },
+  "commands": {
+    "format": "npm run format",
+    "formatCheck": "npm run format:check",
+    "lint": "npm run lint",
+    "test": "npm test"
+  },
+  "shellAllow": [
+    "npm",
+    "npx"
+  ],
+  "env": {},
+  "roles": {
+    "research": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "build": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "review": {
+      "provider": "copilot",
+      "model": "auto"
+    }
+  }
+}

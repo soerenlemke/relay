@@ -1,0 +1,32 @@
+{
+  "mainBranch": "main",
+  "github": {
+    "host": ""
+  },
+  "commands": {
+    "format": "cargo fmt --all",
+    "formatCheck": "cargo fmt --all -- --check",
+    "lint": "cargo clippy --all-targets -- -D warnings",
+    "test": "cargo test"
+  },
+  "shellAllow": [
+    "cargo"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "{root}/target"
+  },
+  "roles": {
+    "research": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "build": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "review": {
+      "provider": "copilot",
+      "model": "auto"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "mainBranch": "main",
+  "github": {
+    "host": ""
+  },
+  "commands": {
+    "format": "ruff format .",
+    "formatCheck": "ruff format --check .",
+    "lint": "ruff check .",
+    "test": "pytest"
+  },
+  "shellAllow": [
+    "ruff",
+    "pytest",
+    "python"
+  ],
+  "env": {},
+  "roles": {
+    "research": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "build": {
+      "provider": "copilot",
+      "model": "auto"
+    },
+    "review": {
+      "provider": "copilot",
+      "model": "auto"
+    }
+  }
+}

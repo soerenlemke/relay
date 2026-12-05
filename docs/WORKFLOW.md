@@ -1,0 +1,69 @@
+# relay workflow
+
+relay splits AI-assisted development into roles with human checkpoints:
+
+| Role     | Does                                              | Model         |
+|----------|---------------------------------------------------|---------------|
+| research | investigates, writes `docs/specs/NNN-*.md`        | strong        |
+| build    | implements ONE task in its own git worktree       | cheap / fast  |
+| review   | checks the diff against the spec, drafts feedback | strong        |
+| you      | approve the spec, read the diff, decide to ship   | -             |
+
+Which tool and model runs each role is set in `relay.config.json`.
+
+## 1. Research
+
+```powershell
+.\scripts\relay.ps1 research "I want to add X. Research how it fits the code."
+```
+
+The research agent writes a research note and a spec. Read the spec, resolve
+the open questions, set `**Status:** approved`, then commit and push:
+
+```powershell
+git add docs; git commit -m "spec: NNN ..."; git push
+```
+
+## 2. Run the task loop
+
+```powershell
+.\scripts\relay.ps1 run 001
+```
+
+For the next open task of spec 001:
+
+1. **build**: a fresh worktree `../<repo>-001-tN` on branch
+   `feature/001-...-taskN` is created from the latest main, and the build agent
+   starts working right away. Type `/exit` when it is done.
+2. **review**: the review agent runs format, lint and tests itself, checks the
+   diff against the spec and gives a verdict. Type `/exit` when you have read it.
+3. **your choice**:
+   - `s` commit, push, open a pull request, merge, remove the worktree
+   - `f` resume the build agent: paste the review feedback, then the review
+     agent checks again
+   - `q` stop; resume later with `.\scripts\relay.ps1 run 001`
+4. relay asks whether to continue with the next task.
+
+Read the diff yourself before pressing `s`, for example by adding the worktree
+folder to your editor and opening its git panel.
+
+## Single steps
+
+```powershell
+.\scripts\relay.ps1 build  001 -Task 2
+.\scripts\relay.ps1 build  001 -Task 2 -Continue   # give feedback
+.\scripts\relay.ps1 review 001 -Task 2
+.\scripts\relay.ps1 review 001 -Task 2 -Continue   # check again
+.\scripts\relay.ps1 ship   001 -Task 2             # commit, push, PR
+.\scripts\relay.ps1 ship   001 -Task 2 -Merge      # and merge + clean up
+```
+
+## Rules that keep it smooth
+
+- Do not edit a spec on main while one of its tasks is open. The build agent
+  ticks tasks in its pull request; parallel edits cause merge conflicts.
+- Keep task headings as `### [ ] Task N - Title`. The scripts parse them.
+- Nothing is committed without your explicit choice. Agents never commit,
+  push or merge.
+- Learning mode: tell the build agent "Only write the tests and signatures,
+  leave the implementation to me."
