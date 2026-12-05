@@ -130,7 +130,10 @@ foreach ($role in $roles.Keys) {
     Write-File ".github/agents/$role.agent.md" $copilot
 
     $claudeHead = "---`nname: $role`ndescription: $($info.description)`n"
-    if ($info.claude) { $claudeHead += "$($info.claude)`n" }
+    $claudeTools = $info.claude
+    # An explicit tool list hides the Skill tool unless it is named.
+    if ($skillsOn -and $claudeTools -match '^tools: ') { $claudeTools = $claudeTools -replace '^(tools: [^\r\n]*)', '$1, Skill' }
+    if ($claudeTools) { $claudeHead += "$claudeTools`n" }
     $roleCfg = $config.roles.$role
     if ($roleCfg -and $roleCfg.provider -eq 'claude' -and $roleCfg.model -and $roleCfg.model -ne 'auto') {
         $claudeHead += "model: $($roleCfg.model)`n"
@@ -143,6 +146,7 @@ foreach ($role in $roles.Keys) {
 $allow = @('Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Edit(docs/**)',
            'Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git log:*)')
 $allow += @($config.shellAllow | ForEach-Object { "Bash($($_):*)" })
+if ($skillsOn) { $allow += 'Skill' }
 $deny = @('Read(.env)', 'Read(.env.*)', 'Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git merge:*)')
 
 $settingsPath = Join-Path $target '.claude/settings.json'

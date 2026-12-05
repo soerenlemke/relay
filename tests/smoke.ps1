@@ -83,6 +83,10 @@ $settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Js
 Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude settings allow cargo'
 Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
 Check ($agentFile.Contains('`tdd`')) 'skills on: build agent mentions tdd'
+$reviewAgent = Read-Text (Join-Path $repo '.claude/agents/review.md')
+Check ($reviewAgent -match "tools: Read, Glob, Grep, Bash, Skill`n") 'skills on: claude review agent may use the Skill tool'
+Check ((Read-Text (Join-Path $repo '.claude/agents/research.md')) -match 'tools: .*, Skill') 'skills on: claude research agent may use the Skill tool'
+Check (@($settings.permissions.allow) -contains 'Skill') 'skills on: Skill tool allowed in claude settings'
 Check ($agents.Contains('## Agent skills')) 'skills on: AGENTS.md has the agent skills block'
 Check (Test-Path (Join-Path $repo 'docs/agents/issue-tracker.md')) 'skills on: issue tracker doc for the skills'
 Check (Test-Path (Join-Path $repo '.claude/skills/tdd/SKILL.md')) 'skills vendored: tdd copied to .claude/skills'
@@ -295,6 +299,7 @@ try {
     & (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
     Check (-not (Read-Text (Join-Path $repo '.github/agents/build.agent.md')).Contains('## Skills')) 'skills off: no skills section in agents'
     Check (-not (Read-Text (Join-Path $repo 'AGENTS.md')).Contains('## Agent skills')) 'skills off: no agent skills block'
+    Check (-not (Read-Text (Join-Path $repo '.claude/agents/review.md')).Contains('Skill')) 'skills off: no Skill tool in claude agents'
     $msg = Get-ThrownMessage { & $relay retro }
     Check ($msg -like '*needs skills*') "skills off: retro explains why it cannot run ($msg)"
 } finally {
