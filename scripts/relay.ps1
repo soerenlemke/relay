@@ -17,13 +17,14 @@
 #   .\scripts\relay.ps1 doctor                           what works, what is missing
 #   .\scripts\relay.ps1 retro                            improve the agent setup (skills)
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
+#   .\scripts\relay.ps1 check 001                          check a spec before building
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'.
@@ -64,6 +65,10 @@ $logDir = $null
 $script:ctxSpec = ''
 $script:ctxTask = 0
 $script:inRun = $false
+$script:shipDone = $false
+# From this review round on, run suggests shipping and a follow-up task.
+$maxRounds = 3
+if ($config.run -and $config.run.maxRounds) { $maxRounds = [int]$config.run.maxRounds }
 
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
@@ -489,6 +494,7 @@ function Show-OpenAcceptance([string]$spec, [int]$task) {
 
 function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
     $script:ctxSpec = $spec; $script:ctxTask = $task
+    $script:shipDone = $false
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $branch   = Get-Branch $specFile $task
@@ -543,6 +549,7 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
         }
         git push -u origin HEAD
         if ($LASTEXITCODE -ne 0) { throw "git push failed." }
+        $script:shipDone = $true
 
         $prDone = $false
         if ($hasGh) {
@@ -785,8 +792,87 @@ function Invoke-RelayLog([int]$last) {
     }
 }
 
+# Checks a spec before tasks are built: the format the scripts rely on, the
+# fields every task needs, and warnings for things that made runs harder
+# (large tasks, open questions). Returns $false when something must be fixed.
+function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
+    $file = Get-SpecFile $spec
+    $lines = @(Get-Content $file.FullName -Encoding UTF8)
+    $fails = 0; $warns = 0
+    $report = New-Object System.Collections.Generic.List[string]
+    function Note([string]$level, [string]$text) {
+        $report.Add(("  {0,-5} {1}" -f $level, $text))
+        if ($level -eq 'FAIL') { Set-Variable -Scope 1 -Name fails -Value ($fails + 1) }
+        if ($level -eq 'WARN') { Set-Variable -Scope 1 -Name warns -Value ($warns + 1) }
+    }
+
+    $statusLine = $lines | Where-Object { $_ -match '^\*\*Status:\*\*\s*(.+)$' } | Select-Object -First 1
+    if (-not $statusLine) { Note 'FAIL' 'no "**Status:**" line' }
+    elseif ($statusLine -notmatch '(approved|in progress)') { Note 'WARN' "status is not approved yet: $($statusLine -replace '^\*\*Status:\*\*\s*', '')" }
+
+    # Split into task sections.
+    $tasks = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    foreach ($line in $lines) {
+        if ($line -match '^### ') {
+            if ($line -match '^### \[( |x)\] Task (\d+)\s+\S\s+\S') {
+                $current = [pscustomobject]@{ number = [int]$Matches[2]; done = ($Matches[1] -eq 'x'); lines = New-Object System.Collections.Generic.List[string] }
+                $tasks.Add($current)
+            } elseif ($line -match '(?i)task') {
+                Note 'FAIL' "task heading not in the format '### [ ] Task N - Title': $line"
+                $current = $null
+            } else { $current = $null }
+            continue
+        }
+        if ($line -match '^## ') { $current = $null; continue }
+        if ($current) { $current.lines.Add($line) }
+    }
+    if ($tasks.Count -eq 0) { Note 'FAIL' 'no tasks found' }
+
+    $expected = 1
+    foreach ($t in $tasks) {
+        if ($t.number -ne $expected) { Note 'WARN' "task $($t.number) follows task $($expected - 1): numbers should count up by one" }
+        $expected = $t.number + 1
+        if ($t.done) { continue }
+        $text = $t.lines -join "`n"
+        foreach ($field in @('Files', 'Do', 'Acceptance')) {
+            if ($text -notmatch "\*\*${field}:\*\*") { Note 'FAIL' "task $($t.number): no **${field}:** field" }
+        }
+        if ($text -notmatch '\*\*Tests at:\*\*') { Note 'WARN' "task $($t.number): no **Tests at:** field (where the tests go)" }
+        $boxes = @($t.lines | Where-Object { $_ -match '^\s*- \[[ x]\]' })
+        if ($boxes.Count -eq 0) { Note 'FAIL' "task $($t.number): no acceptance checkboxes" }
+        $manual = @($t.lines | Where-Object { $_ -match '^\s*- \[ \]\s*\(manual\)' })
+        if ($manual.Count -gt 0) { Note 'info' "task $($t.number): $($manual.Count) manual check(s) for you before shipping" }
+        $fileRefs = 0
+        $filesLine = ($text -split "`n\s*- \*\*Do:\*\*")[0]
+        $fileRefs = ([regex]::Matches($filesLine, '`[^`]+`')).Count
+        $size = @($t.lines | Where-Object { $_.Trim() }).Count
+        if ($fileRefs -gt 4 -or $size -gt 45) {
+            Note 'WARN' "task $($t.number) is large ($fileRefs files, $size lines): small build models need more review rounds; consider splitting"
+        }
+    }
+
+    $inOpen = $false; $open = 0
+    foreach ($line in $lines) {
+        if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); continue }
+        if ($inOpen -and $line -match '^\s*- \S' -and $line -notmatch '<.*>') { $open++ }
+    }
+    if ($open -gt 0) { Note 'WARN' "$open open question(s): resolve them or mark them as decided" }
+
+    $next = $tasks | Where-Object { -not $_.done } | Select-Object -First 1
+    if (-not $quiet -or $fails -gt 0 -or $warns -gt 0) {
+        Write-Host ""
+        Write-Host "relay check $($file.Name): $($tasks.Count) tasks, $(@($tasks | Where-Object { $_.done }).Count) done"
+        $report | ForEach-Object { Write-Host $_ }
+        if ($fails -gt 0) { Write-Host "Fix the FAIL lines in the spec (or ask the research agent), commit, then run again." }
+        elseif ($report.Count -eq 0) { Write-Host "  ok    spec looks good" }
+    }
+    return ($fails -eq 0)
+}
+
 function Invoke-RelayRun([string]$spec, [int]$task) {
     $script:inRun = $true
+    if (-not (Invoke-RelayCheck $spec $true)) { throw "Spec $spec has problems (see above). Fix them before building." }
     if ($task -eq 0) { $task = Get-NextTask $spec }
     if ($task -eq 0) { Write-Host "All tasks of spec $spec are done."; return }
 
@@ -800,14 +886,23 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
         Invoke-RelayReview $spec $task $false
 
         $shipped = $false
+        $round = 1
         while (-not $shipped) {
             Show-OpenAcceptance $spec $task
             Write-Host ""
+            Write-Host "Task ${task}, review round ${round}."
+            if ($round -ge $maxRounds) {
+                # Small build models can circle on details; past this point a
+                # follow-up task is usually cheaper than another round.
+                Write-Host "If only should or optional findings are left, consider shipping (s) and moving them into a follow-up task:"
+                Write-Host "  .\scripts\relay.ps1 research `"Add a follow-up task to docs/specs/... with these review findings: ...`""
+            }
             $choice = Read-Host "[s] ship (commit, PR, merge)  [f] send review feedback to build agent  [q] quit"
             if ($choice -eq 's') {
                 Invoke-RelayShip $spec $task $true $true
-                $shipped = $true
+                $shipped = $script:shipDone
             } elseif ($choice -eq 'f') {
+                $round++
                 $feedback = Save-ReviewFeedback (Get-Worktree $spec $task)
                 if ($feedback) { Invoke-RelayFeedback $spec $task $feedback }
                 else { Invoke-RelayBuild $spec $task $true }
@@ -848,4 +943,5 @@ switch ($Command) {
     'doctor'   { if (-not (Invoke-RelayDoctor)) { exit 1 } }
     'retro'    { Invoke-RelayRetro }
     'log'      { Invoke-RelayLog $Last }
+    'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
 }

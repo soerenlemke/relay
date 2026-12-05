@@ -106,6 +106,7 @@ Running `install.ps1` again updates the managed files and keeps your config.
   },
   "logging": { "enabled": false },
   "attribution": true,
+  "run": { "maxRounds": 3 },
   "copilot": { "excludedTools": ["run_dynamic_workflow"] }
 }
 ```
@@ -124,6 +125,8 @@ Running `install.ps1` again updates the managed files and keeps your config.
 - `attribution`: `false` turns off Claude Code's co-author lines and
   "Generated with" footers (`.claude/settings.json`) and removes such footers
   from PR bodies relay writes. Leave it out to keep your own settings.
+- `run.maxRounds`: from this review round on, `relay run` suggests shipping
+  and moving the remaining should/optional findings into a follow-up task.
 - `copilot.excludedTools`: tools Copilot CLI should not even see
   (`--excluded-tools`). The default hides one that made small models loop.
 
@@ -240,6 +243,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 doctor                              # check the setup
 .\scripts\relay.ps1 research "What do you want to build?"
 # read and approve the spec, commit and push
+.\scripts\relay.ps1 check 001                           # spec format, fields, large tasks
 .\scripts\relay.ps1 run 001                             # build, review, ship task by task
 .\scripts\relay.ps1 status                              # specs, progress, open worktrees
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
@@ -247,6 +251,30 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 ```
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
+
+## GitHub Enterprise
+
+relay works with Copilot alone on GitHub Enterprise (Server or Cloud with data
+residency):
+
+1. Set `"github": { "host": "github.example.com" }` in `relay.config.json`.
+   relay sets `GH_HOST` and `COPILOT_GH_HOST` for every agent and `gh` call.
+2. Sign in once per machine:
+   ```powershell
+   copilot login --host github.example.com
+   gh auth login --hostname github.example.com
+   ```
+3. Run `.\scripts\relay.ps1 doctor`.
+
+Things that differ in companies:
+
+- Your administrators decide which models Copilot offers. Use `auto` or a
+  model from the picker; `doctor` cannot see policies.
+- Skills are copied into the repository (`skills.source: vendored`), so no
+  plugin marketplace has to be allowed.
+- Web search for the research agent may be blocked by a proxy. Research then
+  works from the codebase only.
+- Everything runs in Windows PowerShell 5.1, which every Windows machine has.
 
 ## Safety
 
@@ -294,8 +322,7 @@ Early, but used for real work. relay was developed on
 viewer, with Claude Code (research, review) and Copilot Free (build); its
 `docs/specs/` show what relay specs look like in practice.
 
-Issues and pull requests are welcome. Please run `tests/smoke.ps1` before
-opening a pull request. See [docs/DESIGN.md](docs/DESIGN.md)
+Issues and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). See [docs/DESIGN.md](docs/DESIGN.md)
 for decisions, known limits and the roadmap.
 
 ## License

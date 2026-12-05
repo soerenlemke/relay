@@ -238,12 +238,15 @@ try {
     Check (-not (Test-Path (Join-Path $worktree '.relay/feedback.md'))) 'f: feedback file removed after the build session'
     Check (@($log | Where-Object { $_ -like '*Review task 1 of docs/specs/001-demo.md.*type /exit, then choose s*' }).Count -ge 1) 'run: review told to show the next step'
     Check ($out -match 'Stopped\. Resume with') 'run: q stops the loop'
+    Check ($out -match 'review round 1' -and $out -match 'review round 2') 'run: review rounds are counted'
+    Check (-not ($out -match 'follow-up task')) 'run: no follow-up hint before round 3'
     Check ($out -match 'Open acceptance items for task 1' -and $out -match '- works') 'run: open acceptance items shown before the choice'
 
     $env:RELAY_STUB_NO_FEEDBACK = '1'
-    $out = ("f`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $out = ("f`nf`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
     Remove-Item env:RELAY_STUB_NO_FEEDBACK
     Check ($out -match 'Paste the .Feedback for the build agent') 'f without saved feedback: asks to paste it'
+    Check ($out -match 'review round 3' -and $out -match 'follow-up task') 'run: from round 3 suggests shipping and a follow-up task'
 
         # --- ship -----------------------------------------------------------------
     Write-Host ''
@@ -272,6 +275,24 @@ try {
     $msg = Get-ThrownMessage { & $relay build 001 -Task 2 }
     Check ($msg -like '*uncommitted spec changes*git stash*') 'main folder spec edits get a clear message'
     [System.IO.File]::WriteAllText($mainSpec, $specBefore, $utf8)
+
+    # --- check ------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# check'
+    $out = (& $relay check 001 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'info\s+task 2: 1 manual check') 'check: counts manual checks'
+    Check (-not ($out -match 'FAIL')) 'check: the demo spec passes'
+    $badSpec = Join-Path $repo 'docs/specs/002-bad.md'
+    [System.IO.File]::WriteAllText($badSpec, "# 002 - Bad`n`n**Status:** draft`n`n## Tasks`n`n### Task 1: no checkbox`n`n### [ ] Task 2 - No fields`n`ntext`n", $utf8)
+    $out = (& $psExe -NoProfile -File $relay check 002 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $code = $LASTEXITCODE
+    Check ($code -ne 0) 'check: exit code 1 for a broken spec'
+    Check ($out -match "FAIL\s+task heading not in the format") 'check: wrong task heading reported'
+    Check ($out -match 'FAIL\s+task 2: no \*\*Files:\*\* field') 'check: missing fields reported'
+    Check ($out -match 'WARN\s+status is not approved') 'check: draft status reported'
+    $msg = Get-ThrownMessage { & $relay run 002 }
+    Check ($msg -like '*has problems*') 'run refuses a broken spec'
+    Remove-Item $badSpec
 
     # --- status and doctor ----------------------------------------------------
     Write-Host ''

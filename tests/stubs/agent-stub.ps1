@@ -74,9 +74,11 @@ if ($role -eq 'research') {
         '**Status:** approved', '',
         '## Tasks', '',
         '### [ ] Task 1 - First step', '',
+        '- **Files:** `task1.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
         '- **Acceptance:**', '  - [ ] works', '',
         '### [ ] Task 2 - Second step', '',
-        '- **Acceptance:**', '  - [ ] works', '',
+        '- **Files:** `task2.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
+        '- **Acceptance:**', '  - [ ] works', '  - [ ] (manual) look at it', '',
         '## Implementation notes', ''
     ) -join "`n"
     [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'docs/specs/001-demo.md'), $spec, $utf8)

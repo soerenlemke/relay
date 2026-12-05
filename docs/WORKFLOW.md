@@ -48,6 +48,11 @@ For the next open task of spec 001:
 4. With skills enabled, relay offers a retrospective (`retro` skill).
 5. relay asks whether to continue with the next task.
 
+Before the first task, `relay run` checks the spec (the same as
+`.\scripts\relay.ps1 check 001`) and stops if a task lacks Files, Do or
+Acceptance. The menu shows the review round; from round 3 it suggests shipping
+and moving leftover findings into a follow-up task.
+
 Acceptance criteria marked `(manual)` (an interactive terminal, a browser)
 are left open by the agents. relay lists them before the choice; check them
 and tick them in the worktree's spec (the path is shown), not in the main
