@@ -239,15 +239,22 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
         git push -u origin HEAD
         if ($LASTEXITCODE -ne 0) { throw "git push failed." }
 
+        $prDone = $false
         if ($hasGh) {
             $existing = gh pr list --head $branch --state all --json number --jq 'length'
-            if ($existing -eq '0') {
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "GitHub CLI could not list pull requests (not logged in to this host?)."
+            } elseif ($existing -eq '0') {
                 gh pr create --base $mainBranch --head $branch --title $message --body "Implements task $task of docs/specs/$($specFile.Name)."
                 if ($LASTEXITCODE -ne 0) { throw "gh pr create failed." }
+                $prDone = $true
             } else {
                 Write-Host "Pull request for $branch already exists."
+                $prDone = $true
             }
-        } else {
+        }
+        if (-not $prDone) {
+            if ($merge) { throw "Cannot merge without a working GitHub CLI. Run: gh auth login" }
             $remote = (git remote get-url origin).Trim() -replace '\.git$', ''
             Write-Host "Open the pull request: $remote/compare/$mainBranch...$($branch)?expand=1"
         }

@@ -1,0 +1,27 @@
+# Runs the end-to-end smoke test with stub agents on every push and PR.
+# Windows PowerShell 5.1 matters most: company machines often have nothing newer.
+name: smoke
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\smoke.ps1
+      - name: PowerShell 7
+        shell: pwsh
+        run: ./tests/smoke.ps1
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PowerShell 7
+        shell: pwsh
+        run: ./tests/smoke.ps1

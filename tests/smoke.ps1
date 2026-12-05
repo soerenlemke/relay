@@ -1,0 +1,181 @@
+# End-to-end smoke test for install.ps1 and scripts/relay.ps1.
+#
+# Creates a throwaway repository with a local bare "origin", installs relay,
+# and drives research -> build -> review -> ship with stub agents instead of
+# Copilot CLI or Claude Code. No network, no AI service.
+#
+# Usage: pwsh -File tests/smoke.ps1     (or: powershell -File tests\smoke.ps1)
+# Exit code 0 = all checks passed.
+$ErrorActionPreference = 'Stop'
+
+$relayRoot = Split-Path $PSScriptRoot -Parent
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('relay-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$script:failures = 0
+
+function Check([bool]$condition, [string]$message) {
+    if ($condition) { Write-Host "ok    $message" }
+    else { Write-Host "FAIL  $message" -ForegroundColor Red; $script:failures++ }
+}
+
+# Runs a block and returns the error message, or '' if it did not throw.
+function Get-ThrownMessage([scriptblock]$block) {
+    try { & $block | Out-Null; return '' } catch { return $_.Exception.Message }
+}
+
+function Read-Text([string]$path) { return [System.IO.File]::ReadAllText($path, $utf8) }
+
+# Quiet git: progress messages on stderr must not become errors in PS 5.1.
+function Invoke-Git {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = & git @args 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $old }
+    if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed: $out" }
+    return $out
+}
+
+# --- Stub agents on PATH ----------------------------------------------------
+
+$bin = Join-Path $tmp 'bin'
+New-Item -ItemType Directory -Path $bin | Out-Null
+Copy-Item (Join-Path $PSScriptRoot 'stubs/*.ps1') $bin
+# The gh stub always fails, so ship takes the "no usable GitHub CLI" path.
+$env:PATH = $bin + [System.IO.Path]::PathSeparator + $env:PATH
+$env:RELAY_STUB_LOG = Join-Path $tmp 'agents.log'
+New-Item -ItemType File -Path $env:RELAY_STUB_LOG | Out-Null
+
+# --- Test repository with a local origin ------------------------------------
+
+$origin = Join-Path $tmp 'origin.git'
+$repo = Join-Path $tmp 'demo'
+Invoke-Git init -q --bare -b main $origin | Out-Null
+Invoke-Git init -q -b main $repo | Out-Null
+Push-Location $repo
+try {
+    Invoke-Git config user.name 'relay smoke' | Out-Null
+    Invoke-Git config user.email 'smoke@example.com' | Out-Null
+    Invoke-Git remote add origin $origin | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $repo 'Cargo.toml'), "[package]`nname = `"demo`"`n", $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'init' | Out-Null
+    Invoke-Git push -q -u origin main | Out-Null
+} finally { Pop-Location }
+
+# --- install.ps1 ------------------------------------------------------------
+
+Write-Host ''
+Write-Host '# install'
+& (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
+
+$config = Read-Text (Join-Path $repo 'relay.config.json') | ConvertFrom-Json
+Check ($config.commands.test -eq 'cargo test') 'preset rust detected from Cargo.toml'
+foreach ($f in @('AGENTS.md', 'scripts/relay.ps1', 'docs/specs/_TEMPLATE.md', 'docs/RELAY.md', 'docs/research/.gitkeep',
+                 '.github/agents/research.agent.md', '.github/agents/build.agent.md', '.github/agents/review.agent.md',
+                 '.claude/agents/research.md', '.claude/agents/build.md', '.claude/agents/review.md', '.claude/settings.json')) {
+    Check (Test-Path (Join-Path $repo $f)) "installed $f"
+}
+$agentFile = Read-Text (Join-Path $repo '.github/agents/build.agent.md')
+Check ($agentFile.StartsWith("---`nname: build`n")) 'copilot agent starts with frontmatter, no BOM'
+$agents = Read-Text (Join-Path $repo 'AGENTS.md')
+Check ($agents.Contains('- Test: `cargo test`')) 'AGENTS.md lists the test command'
+$settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Json
+Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude settings allow cargo'
+Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
+
+# Second run: config kept, relay block replaced instead of duplicated, own text kept.
+[System.IO.File]::WriteAllText((Join-Path $repo 'AGENTS.md'), "# Mine`n`nKeep me.`n`n" + $agents, $utf8)
+$config.roles.review.provider = 'claude'
+$config.roles.review.model = 'sonnet'
+[System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
+& (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
+$agents = Read-Text (Join-Path $repo 'AGENTS.md')
+Check (([regex]::Matches($agents, 'relay:begin')).Count -eq 1) 'reinstall keeps exactly one relay block'
+Check ($agents.Contains('Keep me.')) 'reinstall keeps own AGENTS.md content'
+Check ((Read-Text (Join-Path $repo '.claude/agents/review.md')).Contains("model: sonnet`n")) 'claude review agent gets model from config'
+
+Push-Location $repo
+try {
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'install relay' | Out-Null
+    Invoke-Git push -q | Out-Null
+
+    $relay = Join-Path $repo 'scripts/relay.ps1'
+
+    # --- research -------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# research'
+    & $relay research 'Build a demo' | Out-Null
+    Check (Test-Path (Join-Path $repo 'docs/specs/001-demo.md')) 'research agent wrote the spec'
+    $log = Get-Content $env:RELAY_STUB_LOG
+    Check (($log | Where-Object { $_ -like 'copilot|research|False|Build a demo|*' }).Count -eq 1) 'research ran via copilot with the prompt'
+
+    # Build must refuse an uncommitted spec.
+    $msg = Get-ThrownMessage { & $relay build 001 -Task 1 }
+    Check ($msg -like '*uncommitted*') "build refuses uncommitted spec ($msg)"
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'spec: 001' | Out-Null
+    Invoke-Git push -q | Out-Null
+
+    # --- build ----------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# build'
+    & $relay build 001 -Task 1 | Out-Null
+    $worktree = Join-Path $tmp 'demo-001-t1'
+    Check (Test-Path $worktree) 'worktree demo-001-t1 created next to the repo'
+    Push-Location $worktree
+    try { $branch = (Invoke-Git branch --show-current) } finally { Pop-Location }
+    Check ($branch -eq 'feature/001-demo-task1') "worktree is on feature/001-demo-task1 ($branch)"
+    Check (Test-Path (Join-Path $worktree 'task1.txt')) 'build agent changed files in the worktree'
+    Check (-not (Test-Path (Join-Path $repo 'task1.txt'))) 'main folder untouched'
+    $line = (Get-Content $env:RELAY_STUB_LOG | Where-Object { $_ -like 'copilot|build|*' } | Select-Object -Last 1)
+    Check ($line -like '*shell(cargo:*)*') 'build agent may run cargo'
+    Check ($line -like '*--deny-tool=*shell(git commit)*') 'build agent may not commit'
+    Check ($line -like '*Implement task 1 of docs/specs/001-demo.md*') 'build prompt passed with -i'
+
+    & $relay build 001 -Task 1 -Continue | Out-Null
+    $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
+    Check ($line -like 'copilot|build|True|*') 'build -Continue resumes the session'
+
+    # --- review ---------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# review'
+    & $relay review 001 -Task 1 | Out-Null
+    $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
+    Check ($line -like 'claude|review|False|Review task 1 of docs/specs/001-demo.md|*') 'review runs via claude as configured'
+    Check ($line -like '*--model sonnet*') 'review uses the configured model'
+    Check ($line -like "*|$worktree|*") 'review runs inside the worktree'
+
+    # --- ship -----------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# ship'
+    $out = & $relay ship 001 -Task 1 -Yes 6>&1 | ForEach-Object { "$_" }
+    $remote = Invoke-Git ls-remote origin 'refs/heads/feature/001-demo-task1'
+    Check ([bool]$remote) 'ship pushed the task branch'
+    $subject = Invoke-Git log -1 --format=%s 'feature/001-demo-task1'
+    Check ($subject -eq 'feat: First step (spec 001, task 1)') "commit message from task heading ($subject)"
+    Check (($out -join "`n") -like '*compare/main...feature/001-demo-task1*') 'gh not usable: prints pull request link'
+
+    # Merge by hand (no gh in the test), then task 1 must count as done.
+    Invoke-Git merge -q --no-edit 'feature/001-demo-task1' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $msg = Get-ThrownMessage { & $relay build 001 -Task 1 }
+    Check ($msg -like '*already done*') "finished task is not built again ($msg)"
+
+    # --- errors ---------------------------------------------------------------
+    $msg = Get-ThrownMessage { & $relay ship 001 -Task 2 }
+    Check ($msg -like '*No worktree*') "ship without worktree fails clearly ($msg)"
+    $msg = Get-ThrownMessage { & $relay build 999 }
+    Check ($msg -like '*No spec found*') "unknown spec fails clearly ($msg)"
+} finally {
+    Pop-Location
+}
+
+Write-Host ''
+if ($script:failures -eq 0) {
+    Write-Host 'All checks passed.' -ForegroundColor Green
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    exit 0
+}
+Write-Host "$($script:failures) check(s) failed. Test folder kept: $tmp" -ForegroundColor Red
+exit 1

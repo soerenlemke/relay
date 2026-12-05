@@ -109,11 +109,22 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 | `docs/specs/_TEMPLATE.md`, `docs/RELAY.md` | yes |
 | `scripts/relay.ps1` | yes |
 
+## Development
+
+`tests/smoke.ps1` installs relay into a throwaway repository and drives
+research, build, review and ship end to end with stub agents (no AI service,
+no network). CI runs it on Windows PowerShell 5.1, PowerShell 7 on Windows
+and PowerShell 7 on Linux.
+
+```powershell
+pwsh -File tests/smoke.ps1
+```
+
 ## Status
 
-Early. Tested on a Rust project with Claude Code (research, review) and
-Copilot Free (build). See [docs/DESIGN.md](docs/DESIGN.md) for decisions and
-the roadmap.
+Early. The workflow was developed on a Rust project with Claude Code
+(research, review) and Copilot Free (build). See [docs/DESIGN.md](docs/DESIGN.md)
+for decisions, known limits and the roadmap.
 
 ## License
 
