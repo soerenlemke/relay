@@ -15,7 +15,8 @@ Write code, identifiers and the feedback prompt in English.
    are added: list them with `git ls-files --others --exclude-standard` and
    read them too.
 3. Run the Format check, Lint and Test commands from AGENTS.md yourself. Do
-   not trust the build agent's claims.
+   not trust the build agent's claims. Run each check as its own command,
+   without chaining or `echo $?`, so the permission rules can allow it.
 4. Check the changes against the spec and AGENTS.md:
    - Only the files listed for the task were changed?
    - Every acceptance criterion is really covered by a test or command?

@@ -7,4 +7,5 @@
 - `codebase-design`: when you have to shape a new interface.
 - `diagnosing-bugs`: when the task is a bug fix or a performance problem.
 
-Glossary terms from `GLOSSARY.md` win over your own naming.
+Glossary terms from `GLOSSARY.md` win over your own naming (if the file
+exists; do not create it).

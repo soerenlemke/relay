@@ -11,5 +11,5 @@ Planned work lives as spec files in `docs/specs/`, not as issues. See
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repository root. See
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repository root (created once a term or decision is settled; may not exist yet). See
 `docs/agents/domain.md`.

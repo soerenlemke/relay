@@ -118,6 +118,15 @@ function Join-Rules([string[]]$rules) { return ($rules | Where-Object { $_ }) -j
 
 # Tool permissions for Copilot CLI. Claude Code gets the equivalent rules from
 # .claude/settings.json and the agent definitions.
+# Tools Copilot should not even see. run_dynamic_workflow made small models
+# loop on no-op calls. Override with "copilot": { "excludedTools": [...] }.
+function Get-CopilotExcluded {
+    $tools = @('run_dynamic_workflow')
+    if ($config.copilot -and $null -ne $config.copilot.excludedTools) { $tools = @($config.copilot.excludedTools) }
+    if ($tools.Count -eq 0) { return @() }
+    return @("--excluded-tools=$($tools -join ',')")
+}
+
 function Get-CopilotPermissions([string]$role) {
     $shell   = @($config.shellAllow | ForEach-Object { "shell($($_):*)" })
     $gitRead = @('shell(git status)', 'shell(git diff)', 'shell(git log)', 'shell(git branch)')
@@ -216,7 +225,7 @@ function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$r
 
     if ($cfg.provider -eq 'copilot') {
         $perm = Get-CopilotPermissions $role
-        $cliArgs = @("--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)")
+        $cliArgs = @("--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)") + @(Get-CopilotExcluded)
         if ($agentName) { $cliArgs = @("--agent=$agentName") + $cliArgs }
         if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
         if ($resume) { $cliArgs = @('--continue') + $cliArgs }
@@ -293,7 +302,7 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
     $model = $cfg.model
     if ($cfg.provider -eq 'copilot') {
         $perm = Get-CopilotPermissions 'build'
-        $cliArgs = @('-p', $prompt, "--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)")
+        $cliArgs = @('-p', $prompt, "--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)") + @(Get-CopilotExcluded)
         if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
         $exe = 'copilot'
     } else {
@@ -325,7 +334,8 @@ function New-PrBody([string]$worktree, [string]$specName, [int]$task) {
     Write-Host "Writing the pull request body with the pr skill..."
     $prompt = "Write the pull request body for the changes on this branch compared to $mainBranch " +
               "(task $task of docs/specs/$specName). Use the pr skill if it is available. " +
-              "Write only the body as Markdown to $relative and do not change any other file."
+              "Write only the body as Markdown to $relative and do not change any other file. " +
+              "Run each command on its own, without chaining commands."
     $result = Invoke-AgentOnce 'review' $worktree $prompt 'prbody'
     if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
     Write-Host "No PR body was written (exit code $($result.code)); using a plain body."
@@ -347,6 +357,7 @@ function Save-ReviewFeedback([string]$worktree) {
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     Write-Host "Handing the review feedback to the build agent..."
     $prompt = "Copy the 'Feedback for the build agent' part of your last review, unchanged, to $relative. " +
+              "The folder already exists: write the file in one step with your file write tool, without mkdir. " +
               "If the review has no such part, write nothing. Do not change any other file."
     $result = Invoke-AgentOnce 'review' $worktree $prompt 'feedback' $true
     if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
@@ -433,6 +444,16 @@ function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
     }
 }
 
+# Returns the unticked "- [ ]" lines of one task section of a spec.
+function Get-OpenAcceptance([string]$specPath, [int]$task) {
+    $inTask = $false
+    foreach ($line in (Get-Content $specPath -Encoding UTF8)) {
+        if ($line -match '^### ') { $inTask = ($line -match "^### \[.\] Task $task\b"); continue }
+        if ($line -match '^## ') { $inTask = $false; continue }
+        if ($inTask -and $line -match '^\s*- \[ \]\s*(.+)$') { $Matches[1].Trim() }
+    }
+}
+
 function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
     $script:ctxSpec = $spec; $script:ctxTask = $task
     $specFile = Get-SpecFile $spec
@@ -450,6 +471,19 @@ function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
     if (-not $heading) { throw "Task $task not found in $($specFile.Name)." }
     if ($heading.Matches[0].Groups[1].Value -ne 'x') { throw "Task $task is not ticked in the spec. Is the build agent done?" }
     $message = "feat: $($heading.Matches[0].Groups[2].Value.Trim()) (spec $spec, task $task)"
+
+    # Open acceptance boxes usually mean a manual check was not done yet.
+    $open = @(Get-OpenAcceptance $wtSpec $task)
+    if ($open.Count -gt 0) {
+        Write-Host ""
+        Write-Host "Task $task still has open acceptance items:"
+        $open | ForEach-Object { Write-Host "  $_" }
+        Write-Host "Tick them in $wtSpec (in the worktree, not the main folder) once they are done."
+        if (-not $Yes) {
+            $answer = Read-Host "Ship anyway? [y/N]"
+            if ($answer -ne 'y') { Write-Host 'Not shipped.'; return }
+        }
+    }
 
     Push-Location $worktree
     try {

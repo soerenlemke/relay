@@ -175,6 +175,7 @@ try {
     $line = (Get-Content $env:RELAY_STUB_LOG | Where-Object { $_ -like 'copilot|build|*' } | Select-Object -Last 1)
     Check ($line -like '*shell(cargo:*)*') 'build agent may run cargo'
     Check ($line -like '*--deny-tool=*shell(git commit)*') 'build agent may not commit'
+    Check ($line -like '*--excluded-tools=run_dynamic_workflow*') 'copilot does not see run_dynamic_workflow'
     Check ($line -like '*Implement task 1 of docs/specs/001-demo.md*') 'build prompt passed with -i'
 
     & $relay build 001 -Task 1 -Continue | Out-Null
@@ -241,6 +242,10 @@ try {
         # --- ship -----------------------------------------------------------------
     Write-Host ''
     Write-Host '# ship'
+    $out = ("n`n" | & $psExe -NoProfile -File $relay ship 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'open acceptance items' -and $out -match 'works') 'ship lists open acceptance items'
+    Check ($out -match 'Not shipped') 'ship stops when open items are not confirmed'
+    Check (-not (Invoke-Git ls-remote origin 'refs/heads/feature/001-demo-task1')) 'nothing pushed without confirmation'
     $out = & $relay ship 001 -Task 1 -Yes 6>&1 | ForEach-Object { "$_" }
     $remote = Invoke-Git ls-remote origin 'refs/heads/feature/001-demo-task1'
     Check ([bool]$remote) 'ship pushed the task branch'
