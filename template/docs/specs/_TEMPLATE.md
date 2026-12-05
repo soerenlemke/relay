@@ -29,6 +29,7 @@ Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it.
 - **Acceptance:**
   - [ ] <command that must pass, e.g. a filtered test run>
   - [ ] <observable behavior>
+  - [ ] (manual) <only if a human must check it: what to run, what to see>
 
 ### [ ] Task 2 - <title>
 

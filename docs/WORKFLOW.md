@@ -48,6 +48,11 @@ For the next open task of spec 001:
 4. With skills enabled, relay offers a retrospective (`retro` skill).
 5. relay asks whether to continue with the next task.
 
+Acceptance criteria marked `(manual)` (an interactive terminal, a browser)
+are left open by the agents. relay lists them before the choice; check them
+and tick them in the worktree's spec (the path is shown), not in the main
+folder. `ship` asks again if boxes are still open.
+
 Read the diff yourself before pressing `s`, for example by adding the worktree
 folder to your editor and opening its git panel.
 

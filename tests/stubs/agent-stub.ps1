@@ -37,7 +37,7 @@ if ($oneShot -and $prompt -match 'to (\.relay/feedback\.md)') {
 # One-shot job: write the PR body file named in the prompt.
 if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
     $bodyPath = Join-Path (Get-Location) $Matches[1]
-    [System.IO.File]::WriteAllText($bodyPath, "## Summary`n`nstub body`n", (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::WriteAllText($bodyPath, "## Summary`n`nstub body`n`nGenerated with [Claude Code](https://claude.com/claude-code)`n", (New-Object System.Text.UTF8Encoding $false))
     exit 0
 }
 

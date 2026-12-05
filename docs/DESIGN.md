@@ -56,6 +56,8 @@
 - [ ] Test on a .NET repository with Copilot only (GitHub Enterprise)
 - [x] `relay status`: show specs, open tasks, worktrees
 - [x] `relay doctor` and optional skills (mattpocock/skills)
+- [x] `(manual)` acceptance items, main-folder spec guard, `attribution`
+  option, relay version in `doctor`
 - [x] Retro after spec 001: ship warns about open acceptance items, Copilot
   never sees `run_dynamic_workflow` (`copilot.excludedTools`), steadier
   feedback and PR body prompts, GLOSSARY.md may be absent

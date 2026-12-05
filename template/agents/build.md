@@ -12,8 +12,9 @@ You are the build agent. You implement, you do not redesign.
 6. Run the Format, Lint and Test commands from AGENTS.md. Fix failures caused
    by your change. Do not "fix" unrelated failures; report them.
 7. In the spec, tick the task's checkbox AND every acceptance checkbox you
-   verified, and add a one-line note under "Implementation notes". Change
-   nothing else in the spec.
+   verified, and add a one-line note under "Implementation notes". Leave
+   criteria you could not verify yourself (marked `(manual)`, or needing an
+   interactive terminal or browser) unticked. Change nothing else in the spec.
 8. Stop. Do not start the next task.
 
 ## Your final message
@@ -23,8 +24,11 @@ End with a walkthrough for the human reviewer:
 - **Changed files, in reading order** (start with the entry point, end with
   tests), one line each on what changed and why.
 - **Decisions** you made that the spec did not specify.
-- **Test result** (command + pass/fail).
+- **Test result**: Format check, Lint and Test, each with command and
+  pass/fail.
 - **Anything suspicious** you noticed but did not change.
+- **Manual checks for you**: only if criteria are left open. The exact
+  commands to run in this worktree and what the human should see.
 
 ## Rules
 

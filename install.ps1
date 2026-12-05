@@ -179,6 +179,15 @@ if (-not $settings) { $settings = New-Object PSObject }
 # Ordered, so repeated installs do not reorder the file.
 $permissions = [pscustomobject][ordered]@{ allow = $mergedAllow; deny = $mergedDeny }
 $settings | Add-Member -NotePropertyName permissions -NotePropertyValue $permissions -Force
+# "attribution": false in the config: Claude Code adds no co-author lines or
+# "Generated with" footers to commits and pull requests.
+if ($config.PSObject.Properties.Name -contains 'attribution') {
+    if ($config.attribution -eq $false) {
+        $settings | Add-Member -NotePropertyName attribution -NotePropertyValue ([pscustomobject][ordered]@{ commit = ''; pr = '' }) -Force
+    } elseif ($settings.PSObject.Properties.Name -contains 'attribution') {
+        $settings.PSObject.Properties.Remove('attribution')
+    }
+}
 Write-File '.claude/settings.json' (($settings | ConvertTo-Json -Depth 10) + "`n")
 
 # --- Spec template, docs and scripts (managed) -----------------------------
@@ -192,7 +201,16 @@ if ($skillsOn) {
     Write-File 'docs/agents/issue-tracker.md' (Read-Source 'template/docs/agents/issue-tracker.md')
     Write-File 'docs/agents/domain.md' (Read-Source 'template/docs/agents/domain.md')
 }
-Write-File 'scripts/relay.ps1' (Read-Source 'scripts/relay.ps1')
+# Record which relay commit this is, so doctor (and bug reports) can show it.
+$version = 'unknown'
+if (Test-Path (Join-Path $source '.git')) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $sha = (git -C $source rev-parse --short HEAD 2>$null)
+    $dirty = (git -C $source status --porcelain 2>$null)
+    $ErrorActionPreference = $old
+    if ($sha) { $version = "$sha".Trim(); if ($dirty) { $version += '+local' } }
+}
+Write-File 'scripts/relay.ps1' ((Read-Source 'scripts/relay.ps1').Replace("`$relayVersion = 'dev'", "`$relayVersion = '$version'"))
 Write-File 'scripts/relay-hook.ps1' (Read-Source 'scripts/relay-hook.ps1')
 
 # Logs and the per-session hook settings stay out of git.

@@ -25,6 +25,9 @@ You are the research agent. Your output is documentation, never code changes.
   signatures and files.
 - For every task, list the exact files to create or modify.
 - Write acceptance criteria that can be checked by running a command or a test.
+  If a criterion needs a human (an interactive terminal, a browser, real
+  hardware), start it with `(manual)` and say exactly what to do and what to
+  expect.
 - If something is uncertain, write it under "Open questions" instead of guessing.
 - Use the next free number NNN (look at existing files in `docs/specs/`).
 - End by summarizing the spec in five lines or fewer and listing open questions.

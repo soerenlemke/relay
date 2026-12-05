@@ -132,12 +132,16 @@ Remove-Item -Recurse -Force $env:RELAY_USER_HOME
 [System.IO.File]::WriteAllText((Join-Path $repo 'AGENTS.md'), "# Mine`n`nKeep me.`n`n" + $agents, $utf8)
 $config.roles.review.provider = 'claude'
 $config.roles.review.model = 'sonnet'
+$config | Add-Member -NotePropertyName attribution -NotePropertyValue $false -Force
 [System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
 & (Join-Path $relayRoot 'install.ps1') -Path $repo | Out-Null
 $agents = Read-Text (Join-Path $repo 'AGENTS.md')
 Check (([regex]::Matches($agents, 'relay:begin')).Count -eq 1) 'reinstall keeps exactly one relay block'
 Check ($agents.Contains('Keep me.')) 'reinstall keeps own AGENTS.md content'
 Check ((Read-Text (Join-Path $repo '.claude/agents/review.md')).Contains("model: sonnet`n")) 'claude review agent gets model from config'
+$settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Json
+Check ($settings.attribution.commit -eq '' -and $settings.attribution.pr -eq '') 'attribution false: claude settings turn off attribution'
+Check (-not (Read-Text (Join-Path $repo 'scripts/relay.ps1')).Contains("`$relayVersion = 'dev'")) 'installed relay.ps1 records the relay version'
 
 Push-Location $repo
 try {
@@ -234,6 +238,7 @@ try {
     Check (-not (Test-Path (Join-Path $worktree '.relay/feedback.md'))) 'f: feedback file removed after the build session'
     Check (@($log | Where-Object { $_ -like '*Review task 1 of docs/specs/001-demo.md.*type /exit, then choose s*' }).Count -ge 1) 'run: review told to show the next step'
     Check ($out -match 'Stopped\. Resume with') 'run: q stops the loop'
+    Check ($out -match 'Open acceptance items for task 1' -and $out -match '- works') 'run: open acceptance items shown before the choice'
 
     $env:RELAY_STUB_NO_FEEDBACK = '1'
     $out = ("f`nq`n" | & $psExe -NoProfile -File $relay run 001 -Task 1 2>&1 | ForEach-Object { "$_" }) -join "`n"
@@ -260,6 +265,14 @@ try {
     $msg = Get-ThrownMessage { & $relay build 001 -Task 1 }
     Check ($msg -like '*already done*') "finished task is not built again ($msg)"
 
+    # Spec edited in the main folder instead of the worktree.
+    $mainSpec = Join-Path $repo 'docs/specs/001-demo.md'
+    $specBefore = Read-Text $mainSpec
+    [System.IO.File]::WriteAllText($mainSpec, $specBefore + "`n<!-- ticked in the wrong folder -->`n", $utf8)
+    $msg = Get-ThrownMessage { & $relay build 001 -Task 2 }
+    Check ($msg -like '*uncommitted spec changes*git stash*') 'main folder spec edits get a clear message'
+    [System.IO.File]::WriteAllText($mainSpec, $specBefore, $utf8)
+
     # --- status and doctor ----------------------------------------------------
     Write-Host ''
     Write-Host '# status, doctor'
@@ -268,6 +281,7 @@ try {
     $env:RELAY_STUB_SKILLS = '1'
     $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'ok\s+copilot') 'doctor finds copilot'
+    Check ($out -match 'ok\s+relay [0-9a-f]{7}') 'doctor shows the installed relay version'
     Check ($out -match 'WARN\s+GitHub CLI not logged in') 'doctor warns about gh without login'
     Check ($out -match 'ok\s+skills vendored') 'doctor finds the vendored skills'
     Check ($out -match 'WARN\s+skills plugin also installed for claude') 'doctor warns when skills would load twice'
@@ -289,6 +303,7 @@ try {
     $log = Get-Content $env:RELAY_STUB_LOG
     Check (@($log | Where-Object { $_ -like 'claude||False|Write the pull request body*' }).Count -eq 1) 'PR body written by a one-shot agent'
     Check (@($log | Where-Object { $_ -like 'gh|pr create|*--body-file*|body=## Summary  stub body*' }).Count -eq 1) 'PR created with the generated body'
+    Check (@($log | Where-Object { $_ -like 'gh|pr create|*Generated with*' }).Count -eq 0) 'attribution false: tool footer removed from the PR body'
     Check (@($log | Where-Object { $_ -eq 'gh|pr merge|feature/001-demo-task2' }).Count -eq 1) 'PR merged'
     Check (-not (Test-Path (Join-Path $tmp 'demo-001-t2'))) 'worktree removed after merge'
     Check (Test-Path (Join-Path $repo 'task2.txt')) 'main has the merged task'

@@ -100,6 +100,7 @@ Running `install.ps1` again updates the managed files and keeps your config.
     "retroCommand": { "claude": "/retro", "copilot": "/retro" }
   },
   "logging": { "enabled": false },
+  "attribution": true,
   "copilot": { "excludedTools": ["run_dynamic_workflow"] }
 }
 ```
@@ -115,6 +116,9 @@ Running `install.ps1` again updates the managed files and keeps your config.
 
 - `skills`: see [Skills](#skills-optional).
 - `logging`: see [Logging](#logging-do-the-agents-use-the-skills).
+- `attribution`: `false` turns off Claude Code's co-author lines and
+  "Generated with" footers (`.claude/settings.json`) and removes such footers
+  from PR bodies relay writes. Leave it out to keep your own settings.
 - `copilot.excludedTools`: tools Copilot CLI should not even see
   (`--excluded-tools`). The default hides one that made small models loop.
 
@@ -248,7 +252,8 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
   read-only as well.
 - Agents work in a separate worktree, never in your main folder.
 - Read the diff before you ship. relay lists open acceptance items and asks
-  before shipping a task with unchecked boxes.
+  before shipping a task with unchecked boxes. Criteria only a human can check
+  are marked `(manual)` in the spec; the agents leave them open for you.
 
 ## What gets installed
 

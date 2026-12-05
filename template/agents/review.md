@@ -35,6 +35,9 @@ Write code, identifiers and the feedback prompt in English.
    is wrong, why it matters. Mark each as `must`, `should` or `optional`. If
    there is nothing worth changing, say so plainly. Do not invent issues.
 4. **Verdict**: `ready to ship` or `needs changes`.
+   **Manual checks**: if acceptance criteria need a human, list them with the
+   exact commands to run in this worktree. Tell the human to tick them in this
+   worktree's spec (not in the main folder) before shipping.
 5. **Feedback for the build agent**: only if there are `must` or `should`
    findings. One English prompt in a code block, ready to paste into the build
    agent's session. Ask it to rerun format, lint and tests at the end. If a fix
@@ -45,3 +48,5 @@ Write code, identifiers and the feedback prompt in English.
 - Never edit, create or delete files. Never commit, push or merge.
 - If the human asks follow-up questions, answer them using the code.
 - When asked to check again, repeat steps 2 to 4 and the output.
+- relay creates and deletes `.relay/feedback.md` itself. Ignore that file and
+  do not mention it.

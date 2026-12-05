@@ -52,6 +52,8 @@ if ($LASTEXITCODE -ne 0) { throw "Not inside a git repository." }
 $configPath = Join-Path $root 'relay.config.json'
 if (-not (Test-Path $configPath)) { throw "relay.config.json not found in $root. Run install.ps1 first." }
 $config = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+# Filled in by install.ps1 with the relay commit it was installed from.
+$relayVersion = 'dev'
 
 $mainBranch = 'main'
 if ($config.mainBranch) { $mainBranch = $config.mainBranch }
@@ -101,6 +103,15 @@ function Get-Worktree([string]$spec, [int]$task) { return Join-Path $parent "$re
 function Update-Main {
     $current = (git -C $root branch --show-current).Trim()
     if ($current -ne $mainBranch) { throw "Main folder must be on '$mainBranch' (currently '$current')." }
+    # Spec edits in the main folder (e.g. boxes ticked in the wrong place)
+    # block the pull or get lost; say what to do instead of a bare git error.
+    $specChanges = @(git -C $root status --porcelain -- docs/specs | Where-Object { $_ -match '^( M|M |MM)' } |
+                     ForEach-Object { $_.Substring(3) })
+    if ($specChanges.Count -gt 0) {
+        throw ("The main folder has uncommitted spec changes: $($specChanges -join ', ').`n" +
+               "Acceptance boxes belong in the task's worktree. To keep the changes: git stash; git pull; git stash pop; then commit and push. " +
+               "To drop them: git checkout -- $($specChanges -join ' ')")
+    }
     git -C $root pull --ff-only | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "git pull failed. Resolve it in the main folder first." }
 }
@@ -337,7 +348,15 @@ function New-PrBody([string]$worktree, [string]$specName, [int]$task) {
               "Write only the body as Markdown to $relative and do not change any other file. " +
               "Run each command on its own, without chaining commands."
     $result = Invoke-AgentOnce 'review' $worktree $prompt 'prbody'
-    if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) { return $file }
+    if ((Test-Path $file) -and ((Get-Item -Force $file).Length -gt 0)) {
+        if ($config.PSObject.Properties.Name -contains 'attribution' -and $config.attribution -eq $false) {
+            # "attribution": false means no tool credits, whatever the agent wrote.
+            $body = [System.IO.File]::ReadAllText($file) -split "`r?`n" |
+                Where-Object { $_ -notmatch 'Generated with \[?Claude Code|^\s*Co-Authored-By:|^\s*https://claude\.ai/code/' }
+            [System.IO.File]::WriteAllText($file, (($body -join "`n").TrimEnd() + "`n"), (New-Object System.Text.UTF8Encoding $false))
+        }
+        return $file
+    }
     Write-Host "No PR body was written (exit code $($result.code)); using a plain body."
     return ''
 }
@@ -452,6 +471,20 @@ function Get-OpenAcceptance([string]$specPath, [int]$task) {
         if ($line -match '^## ') { $inTask = $false; continue }
         if ($inTask -and $line -match '^\s*- \[ \]\s*(.+)$') { $Matches[1].Trim() }
     }
+}
+
+# Before the ship/feedback choice: shows acceptance items that are still open
+# in the worktree's spec, usually manual checks for the human.
+function Show-OpenAcceptance([string]$spec, [int]$task) {
+    $specFile = Get-SpecFile $spec
+    $wtSpec = Join-Path (Get-Worktree $spec $task) "docs/specs/$($specFile.Name)"
+    if (-not (Test-Path $wtSpec)) { return }
+    $open = @(Get-OpenAcceptance $wtSpec $task)
+    if ($open.Count -eq 0) { return }
+    Write-Host ""
+    Write-Host "Open acceptance items for task ${task}:"
+    $open | ForEach-Object { Write-Host "  - $_" }
+    Write-Host "Check them, then tick them in $wtSpec before you ship."
 }
 
 function Invoke-RelayShip([string]$spec, [int]$task, [bool]$merge, [bool]$yes) {
@@ -598,7 +631,7 @@ function Invoke-RelayDoctor {
 
     Write-Host ""
     Write-Host "relay doctor for $root"
-    Report 'ok' "PowerShell $($PSVersionTable.PSVersion)"
+    Report 'ok' "relay $relayVersion, PowerShell $($PSVersionTable.PSVersion)"
     Report 'ok' "git, relay.config.json"
 
     if (git -C $root remote) { Report 'ok' 'git remote origin' }
@@ -768,6 +801,7 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
 
         $shipped = $false
         while (-not $shipped) {
+            Show-OpenAcceptance $spec $task
             Write-Host ""
             $choice = Read-Host "[s] ship (commit, PR, merge)  [f] send review feedback to build agent  [q] quit"
             if ($choice -eq 's') {
