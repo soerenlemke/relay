@@ -213,7 +213,8 @@ try {
     $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
     Check ($line -like '*--share*build-001-t1.md*') 'logging: copilot writes its transcript with --share'
     $out = (& $relay log 6>&1 | ForEach-Object { "$_" }) -join "`n"
-    Check ($out -match 'MISS\s+expected skill tdd') 'log: missing build skill reported'
+    Check (-not ($out -match 'MISS\s+expected skill tdd')) 'log: resumed session not counted as missing a skill'
+    Check ($out -match 'build-001-t1 \(resumed\)') 'log: resumed session marked'
     $tools = @(Get-Content $toolsLog | ForEach-Object { $_ | ConvertFrom-Json })
     Check (@($tools | Where-Object { $_.toolSession -eq 'cp1' }).Count -ge 1) 'logging: copilot camelCase payload parsed'
     Check ((Read-Text (Join-Path $repo '.gitignore')) -match '/\.relay/') 'install: logs ignored by git'

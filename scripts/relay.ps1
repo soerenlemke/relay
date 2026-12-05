@@ -143,7 +143,7 @@ function Add-LogRecord([string]$file, $record) {
 # .claude/settings.local.json of the working folder (Claude Code and Copilot
 # CLI both read that file) and records the start. Returns $null when logging
 # is off. Stop-AgentLog restores the settings file exactly as it was.
-function Start-AgentLog([string]$label, [string]$role, [string]$workdir) {
+function Start-AgentLog([string]$label, [string]$role, [string]$workdir, [bool]$resume = $false) {
     if (-not $logOn) { return $null }
     $id = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$label"
     if ($script:ctxSpec) { $id += "-$($script:ctxSpec)-t$($script:ctxTask)" }
@@ -175,7 +175,7 @@ function Start-AgentLog([string]$label, [string]$role, [string]$workdir) {
     Add-LogRecord 'sessions.jsonl' ([pscustomobject][ordered]@{
         event = 'start'; session = $id; label = $label; role = $role
         provider = $cfg.provider; model = $cfg.model; workdir = $workdir
-        spec = $script:ctxSpec; task = $script:ctxTask; time = (Get-Date).ToString('o')
+        spec = $script:ctxSpec; task = $script:ctxTask; resume = $resume; time = (Get-Date).ToString('o')
     })
     Write-Host "Logging this session as $id"
     return @{ id = $id; settingsPath = $settingsPath; original = $original; start = Get-Date }
@@ -232,7 +232,7 @@ function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$r
         throw "Unknown provider '$($cfg.provider)' for role '$role'. Use 'copilot' or 'claude'."
     }
 
-    $agentLog = Start-AgentLog $label $role $workdir
+    $agentLog = Start-AgentLog $label $role $workdir $resume
     $cliArgs += @(Get-TranscriptArgs $agentLog $cfg.provider)
 
     Write-Host ""
@@ -637,10 +637,14 @@ function Invoke-RelayLog([int]$last) {
         if ($end) { $duration = "$($end.seconds)s" }
 
         Write-Host ""
-        Write-Host "$($s.session)  [$($s.provider) $($s.model)] $duration"
+        $kind = ''
+        if ($s.resume) { $kind = ' (resumed)' }
+        Write-Host "$($s.session)$kind  [$($s.provider) $($s.model)] $duration"
         Write-Host "  tool calls: $($calls.Count)   skills used: $(if ($used.Count) { $used -join ', ' } else { 'none' })"
         if ($calls.Count -eq 0) { Write-Host "  WARN  no tool calls recorded: the hook may not be supported by this tool or version" }
-        if ($s.label -and $skillsOn -and $expect.ContainsKey($s.label)) {
+        if ($s.resume) {
+            Write-Host "  info  resumed session: skills loaded earlier in it are not counted again"
+        } elseif ($s.label -and $skillsOn -and $expect.ContainsKey($s.label)) {
             foreach ($skill in $expect[$s.label]) {
                 if ($used -contains $skill) { Write-Host "  ok    expected skill $skill was used" }
                 elseif ($calls.Count -gt 0) { Write-Host "  MISS  expected skill $skill was not used" }
