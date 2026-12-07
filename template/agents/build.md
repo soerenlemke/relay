@@ -36,5 +36,14 @@ End with a walkthrough for the human reviewer:
 - No new dependencies unless the spec explicitly allows them.
 - Code comments in English. Follow the documentation rules in AGENTS.md.
 - If the spec is unclear or contradicts the code, stop and ask.
+- Unattended runs: if the prompt says nobody can answer (see
+  docs/AUTOPILOT.md in the relay repository), do not stop for the two cases
+  above. Instead:
+  - an unclear spec: choose the smallest reading that is easy to change
+    later;
+  - another file must change: change it only if the acceptance criteria
+    cannot be met otherwise, keep the change minimal and cover it with a test.
+  Explain each case in the spec's implementation notes and under **Decisions**
+  in your final message.
 - When the human pastes review feedback, apply exactly that feedback, rerun
   the Format, Lint and Test commands, and give a short walkthrough again.

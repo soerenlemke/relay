@@ -102,6 +102,8 @@ Put these in `PLAN.md`. They replace the questions a human would answer.
   criteria cannot be met otherwise, with the smallest change, a test, and a
   line in `QUESTIONS.md`. (The interactive rule "stop and explain" does not
   work when nobody is there.)
+- Tell the build agent in its prompt that the run is unattended. The build
+  agent template then applies both rules above instead of stopping.
 - A check that still fails after two rounds: do not ship, log it, stop.
 - No new dependencies except those a spec names.
 - `(manual)` acceptance items stay open and go to `QUESTIONS.md`.

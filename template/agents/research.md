@@ -34,4 +34,9 @@ You are the research agent. Your output is documentation, never code changes.
   expect.
 - If something is uncertain, write it under "Open questions" instead of guessing.
 - Use the next free number NNN (look at existing files in `docs/specs/`).
+- If the spec will be built after other specs that are not done yet, say so
+  at the end of **Context**: which specs change which of the listed files
+  first, and that the build agent reads each file before changing it, makes
+  the smallest fitting change where the file differs from the description,
+  and notes it under "Implementation notes".
 - End by summarizing the spec in five lines or fewer and listing open questions.
