@@ -93,6 +93,10 @@ run `update-skills.ps1` in the relay repository and `install.ps1` again here.
 - Do not edit a spec on main while one of its tasks is open. The build agent
   ticks tasks in its pull request; parallel edits cause merge conflicts.
 - Keep task headings as `### [ ] Task N - Title`. The scripts parse them.
+- A task may add `- **Model:** strong` to be built with the review role's
+  model (same provider only), or name a model directly
+  (`- **Model:** opus`). Without the field the build role's model is
+  used. `relay check` lists these tasks.
 - Name the test seam of every task under **Tests at**. With the `tdd` skill,
   the build agent treats it as agreed and does not ask again.
 - Nothing is committed without your explicit choice. Agents never commit,

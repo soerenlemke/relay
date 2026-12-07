@@ -233,11 +233,12 @@ function Get-TranscriptArgs($log, [string]$provider) {
 # Starts the agent for a role with the provider and model from the config.
 # Returns when the human ends the session (/exit).
 # $agentName '' starts the tool without a relay agent (used by retro).
-function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume, [string]$agentName = $role, [string]$label = '') {
+function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$resume, [string]$agentName = $role, [string]$label = '', [string]$modelOverride = '') {
     if (-not $label) { $label = $role }
     $cfg = $config.roles.$role
     if (-not $cfg) { throw "Role '$role' missing in relay.config.json." }
     $model = $cfg.model
+    if ($modelOverride) { $model = $modelOverride }
 
     if ($cfg.provider -eq 'copilot') {
         $perm = Get-CopilotPermissions $role
@@ -389,6 +390,27 @@ function Save-ReviewFeedback([string]$worktree) {
     return ''
 }
 
+# Optional model per task: "- **Model:** strong" uses the review role's model
+# (relay's strong model) when both roles use the same provider; any other
+# value is passed to the build CLI as it is. Returns '' for the configured model.
+function Get-TaskModel($specFile, [int]$task) {
+    $value = ''
+    $inTask = $false
+    foreach ($line in (Get-Content $specFile.FullName -Encoding UTF8)) {
+        if ($line -match '^### ') { $inTask = ($line -match "^### \[( |x)\] Task $task\b"); continue }
+        if ($line -match '^## ') { $inTask = $false; continue }
+        if ($inTask -and $line -match '^\s*- \*\*Model:\*\*\s*`?([^`\s]+)`?') { $value = $Matches[1]; break }
+    }
+    if (-not $value) { return '' }
+    if ($value -ne 'strong') { return $value }
+    $buildCfg = $config.roles.build; $reviewCfg = $config.roles.review
+    if ($reviewCfg -and $reviewCfg.provider -eq $buildCfg.provider -and $reviewCfg.model -and $reviewCfg.model -ne 'auto') {
+        return [string]$reviewCfg.model
+    }
+    Write-Host "Task $task asks for a strong model, but the review role uses another provider or 'auto'. Using the build model."
+    return ''
+}
+
 # Starts a build session that applies the saved review feedback, then removes
 # the file so it is never committed.
 function Invoke-RelayFeedback([string]$spec, [int]$task, [string]$file) {
@@ -399,7 +421,7 @@ function Invoke-RelayFeedback([string]$spec, [int]$task, [string]$file) {
               "The earlier work is already in this worktree (see git diff and git status)." +
               $(if ($skillsOn) { " Use the tdd skill for the fixes: a failing test first for each one." } else { '' }) +
               (Get-RunHint 'build')
-    try { Invoke-Agent 'build' $worktree $prompt $false } finally {
+    try { Invoke-Agent 'build' $worktree $prompt $false 'build' '' (Get-TaskModel $specFile $task) } finally {
         if (Test-Path $file) { Remove-Item -Force $file }
     }
 }
@@ -429,7 +451,7 @@ function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
         if (-not (Test-Path $worktree)) { throw "No worktree $worktree." }
         Write-Host ""
         Write-Host ">>> Paste the 'Feedback for the build agent' part of the review into the build agent. <<<"
-        Invoke-Agent 'build' $worktree '' $true
+        Invoke-Agent 'build' $worktree '' $true 'build' '' (Get-TaskModel $specFile $task)
         return
     }
 
@@ -453,7 +475,8 @@ function Invoke-RelayBuild([string]$spec, [int]$task, [bool]$resume) {
         if ($LASTEXITCODE -ne 0) { throw "git worktree add failed." }
     }
 
-    Invoke-Agent 'build' $worktree ("Implement task $task of docs/specs/$($specFile.Name)." + (Get-RunHint 'build')) $false
+    $prompt = "Implement task $task of docs/specs/$($specFile.Name)." + (Get-RunHint 'build')
+    Invoke-Agent 'build' $worktree $prompt $false 'build' '' (Get-TaskModel $specFile $task)
 }
 
 function Invoke-RelayReview([string]$spec, [int]$task, [bool]$resume) {
@@ -886,6 +909,8 @@ function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
         $boxes = @($t.lines | Where-Object { $_ -match '^\s*- \[[ x]\]' })
         if ($boxes.Count -eq 0) { Note 'FAIL' "task $($t.number): no acceptance checkboxes" }
         $manual = @($t.lines | Where-Object { $_ -match '^\s*- \[ \]\s*\(manual\)' })
+        $modelLine = @($t.lines | Where-Object { $_ -match '^\s*- \*\*Model:\*\*\s*(\S+)' }) | Select-Object -First 1
+        if ($modelLine -and $modelLine -match '\*\*Model:\*\*\s*`?([^`\s]+)') { Note 'info' "task $($t.number): build model $($Matches[1])" }
         if ($manual.Count -gt 0) { Note 'info' "task $($t.number): $($manual.Count) manual check(s) for you before shipping" }
         $fileRefs = 0
         $filesLine = ($text -split "`n\s*- \*\*Do:\*\*")[0]

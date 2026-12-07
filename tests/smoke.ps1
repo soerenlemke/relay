@@ -182,6 +182,7 @@ try {
     Check ($line -like '*--deny-tool=*shell(git commit)*') 'build agent may not commit'
     Check ($line -like '*--excluded-tools=run_dynamic_workflow*') 'copilot does not see run_dynamic_workflow'
     Check ($line -like '*Implement task 1 of docs/specs/001-demo.md*') 'build prompt passed with -i'
+    Check (-not ($line -like '*fast-model*')) 'build of task 1 keeps the configured model'
 
     & $relay build 001 -Task 1 -Continue | Out-Null
     $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)
@@ -282,6 +283,7 @@ try {
     Write-Host '# check'
     $out = (& $relay check 001 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'info\s+task 2: 1 manual check') 'check: counts manual checks'
+    Check ($out -match 'info\s+task 2: build model fast-model') 'check: shows the model of a task'
     Check (-not ($out -match 'FAIL')) 'check: the demo spec passes'
     $badSpec = Join-Path $repo 'docs/specs/002-bad.md'
     [System.IO.File]::WriteAllText($badSpec, "# 002 - Bad`n`n**Status:** draft`n`n## Tasks`n`n### Task 1: no checkbox`n`n### [ ] Task 2 - No fields`n`ntext`n", $utf8)
@@ -321,6 +323,8 @@ try {
     Write-Host '# ship with gh and -Merge'
     $env:RELAY_STUB_GH = 'ok'
     & $relay build 001 -Task 2 | Out-Null
+    $line = (Get-Content $env:RELAY_STUB_LOG | Where-Object { $_ -like 'copilot|build|*' } | Select-Object -Last 1)
+    Check ($line -like '*--model=fast-model*') 'build uses the model named in the task'
     $out = ("n`n" | & $psExe -NoProfile -File $relay ship 001 -Task 2 2>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'lists files that were not changed' -and $out -match 'task2-extra\.txt') 'ship warns about listed files that were not changed'
     Check ($out -match 'Not shipped') 'ship stops when untouched files are not confirmed'

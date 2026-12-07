@@ -24,6 +24,10 @@ You are the research agent. Your output is documentation, never code changes.
   small, cheap model implements each task: be precise about names,
   signatures and files.
 - For every task, list the exact files to create or modify.
+- A task that needs careful reasoning (data model, concurrency, migrations,
+  security) may name a stronger build model: add `- **Model:** strong` after
+  **Tests at**. relay then builds it with the review role's model. Leave it
+  out for all other tasks.
 - Write acceptance criteria that can be checked by running a command or a test.
   If a criterion needs a human (an interactive terminal, a browser, real
   hardware), start it with `(manual)` and say exactly what to do and what to
