@@ -1,6 +1,6 @@
 # 001 - relay autopilot
 
-**Status:** draft
+**Status:** approved (2026-12-07, by Claude for the maintainer, who asked for it to be done today; open questions decided with the recommendations below)
 **Research note:** docs/research/001-autopilot.md
 
 ## Goal
@@ -176,6 +176,8 @@ never touched.
   - [ ] `pwsh -File tests/smoke.ps1` passes.
 
 ## Open questions
+
+Decided 2026-12-07 with the recommendations:
 
 - **Copilot flags.** Whether `--no-ask-user` (and possibly `--autopilot`) is
   needed and enough for a fully non-interactive build is only confirmed by the
