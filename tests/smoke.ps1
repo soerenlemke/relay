@@ -427,8 +427,12 @@ try {
     Invoke-Git push -q | Out-Null
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $env:RELAY_STUB_VERDICT = 'changes'
-    $out = (& $psExe -NoProfile -File $relay autopilot 007 2>&1 | ForEach-Object { "$_" }) -join "`n"
-    $code = $LASTEXITCODE
+    # Windows PowerShell 5.1 turns the child's stderr into errors under 'Stop'.
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& $psExe -NoProfile -File $relay autopilot 007 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
     $env:RELAY_STUB_VERDICT = ''
     Check ($code -ne 0) 'autopilot: exit code 1 when a task stops'
     Check ($out -match 'stopped at task 1 of spec 007') "autopilot: stop reason shown ($out)"
