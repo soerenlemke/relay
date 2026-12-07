@@ -30,7 +30,9 @@ for ($i = 0; $i -lt $cliArgs.Count; $i++) {
 }
 $resume = $cliArgs -contains '--continue'
 
-Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$($cliArgs -join ' ')"
+# One log line per call: multi-line arguments (Grok rules) are flattened.
+$joinedArgs = ($cliArgs -join ' ') -replace "\r?\n", ' '
+Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$joinedArgs"
 
 # One-shot job: save the review feedback.
 if ($oneShot -and $prompt -match 'to (\.relay/feedback\.md)') {
