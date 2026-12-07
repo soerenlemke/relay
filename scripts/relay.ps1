@@ -254,6 +254,9 @@ function Get-GrokAgentArgs([string]$agentName, [string]$role) {
         if (Test-Path $file) {
             $text = [System.IO.File]::ReadAllText($file) -replace "`r`n", "`n"
             $body = ($text -replace '(?s)^---\n.*?\n---\n', '').Trim()
+            # Windows PowerShell 5.1 does not escape double quotes in native
+            # arguments, so a quote would split the rules into several arguments.
+            $body = $body -replace '"', "'"
             if ($body) { $extra += @('--rules', $body) }
         }
         if ($role -eq 'review') { $extra += @('--disallowed-tools', 'Edit') }
