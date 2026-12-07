@@ -283,6 +283,7 @@ try {
     $out = (& $relay check 001 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'info\s+task 2: 1 manual check') 'check: counts manual checks'
     Check (-not ($out -match 'FAIL')) 'check: the demo spec passes'
+    Check (-not ($out -match 'template text')) 'check: no template leftovers in the demo spec'
     $badSpec = Join-Path $repo 'docs/specs/002-bad.md'
     [System.IO.File]::WriteAllText($badSpec, "# 002 - Bad`n`n**Status:** draft`n`n## Tasks`n`n### Task 1: no checkbox`n`n### [ ] Task 2 - No fields`n`ntext`n", $utf8)
     $out = (& $psExe -NoProfile -File $relay check 002 2>&1 | ForEach-Object { "$_" }) -join "`n"
@@ -291,6 +292,14 @@ try {
     Check ($out -match "FAIL\s+task heading not in the format") 'check: wrong task heading reported'
     Check ($out -match 'FAIL\s+task 2: no \*\*Files:\*\* field') 'check: missing fields reported'
     Check ($out -match 'WARN\s+status is not approved') 'check: draft status reported'
+    $leftSpec = Join-Path $repo 'docs/specs/003-left.md'
+    $leftText = "# 003 - Left`n`n**Status:** approved`n`n## Tasks`n`nKeep the heading format: the relay scripts rely on it.`n`n" +
+        "### [ ] Task 1 - One`n`n- **Files:** ``a.txt`` (create)`n- **Do:** <precise description of the change>`n- **Tests at:** the file`n" +
+        "- **Acceptance:**`n  - [ ] ``Record<string, number>`` in code is fine`n  - [ ] works`n`n<!-- a comment with <some placeholder> is fine -->`n"
+    [System.IO.File]::WriteAllText($leftSpec, $leftText, $utf8)
+    $out = (& $relay check 003 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'WARN\s+template text or <placeholder> left in the spec: line 7, line 12') "check: template leftovers reported ($out)"
+    Remove-Item $leftSpec
     $msg = Get-ThrownMessage { & $relay run 002 }
     Check ($msg -like '*has problems*') 'run refuses a broken spec'
     Remove-Item $badSpec

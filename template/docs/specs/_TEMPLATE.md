@@ -18,8 +18,8 @@ modules, patterns to follow, constraints. Link files by path.>
 
 ## Tasks
 
-Each task is small and independently reviewable. Tasks are done in order.
-Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it.
+<!-- Each task is small and independently reviewable. Tasks are done in order.
+Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it. -->
 
 ### [ ] Task 1 - <title>
 
