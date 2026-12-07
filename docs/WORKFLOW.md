@@ -50,7 +50,8 @@ For the next open task of spec 001:
 
 Before the first task, `relay run` checks the spec (the same as
 `.\scripts\relay.ps1 check 001`) and stops if a task lacks Files, Do or
-Acceptance. The menu shows the review round; from round 3 it suggests shipping
+Acceptance. It also warns about template hints and `<placeholders>` that were
+copied into the spec instead of replaced. The menu shows the review round; from round 3 it suggests shipping
 and moving leftover findings into a follow-up task.
 
 Acceptance criteria marked `(manual)` (an interactive terminal, a browser)

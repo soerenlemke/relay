@@ -896,6 +896,29 @@ function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
         }
     }
 
+    # Template hints and <placeholders> that were copied instead of replaced.
+    # Inline code, code blocks and HTML comments are skipped.
+    $leftovers = New-Object System.Collections.Generic.List[string]
+    $inFence = $false; $inComment = $false; $lineNo = 0
+    foreach ($line in $lines) {
+        $lineNo++
+        if ($line -match '^\s*```') { $inFence = -not $inFence; continue }
+        if ($inFence) { continue }
+        $plain = $line -replace '`[^`]*`', ''
+        if ($inComment) {
+            if ($plain -match '-->') { $inComment = $false }
+            continue
+        }
+        $plain = $plain -replace '<!--.*?-->', ''
+        if ($plain -match '<!--') { $inComment = $true; $plain = $plain -replace '<!--.*$', '' }
+        if ($plain -match 'relay scripts rely on it' -or $plain -match '<[A-Za-z][^<>]*\s[^<>]*>') {
+            $leftovers.Add("line ${lineNo}")
+        }
+    }
+    if ($leftovers.Count -gt 0) {
+        Note 'WARN' ("template text or <placeholder> left in the spec: " + (($leftovers | Select-Object -First 3) -join ', '))
+    }
+
     $inOpen = $false; $open = 0
     foreach ($line in $lines) {
         if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); continue }
