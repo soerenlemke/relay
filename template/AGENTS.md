@@ -22,6 +22,9 @@ A human approves every spec before implementation and every diff before merge.
 - Every behavior change comes with a test.
 - Do not touch files that the spec does not list. If another file must change,
   stop and explain why instead of changing it.
+  In an unattended run, where nobody can answer, change it only if the
+  acceptance criteria cannot be met otherwise, minimally and with a test, and
+  explain it in the spec's implementation notes.
 
 ### Commands
 
