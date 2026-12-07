@@ -79,6 +79,8 @@ $agentFile = Read-Text (Join-Path $repo '.github/agents/build.agent.md')
 Check ($agentFile.StartsWith("---`nname: build`n")) 'copilot agent starts with frontmatter, no BOM'
 $agents = Read-Text (Join-Path $repo 'AGENTS.md')
 Check ($agents.Contains('- Test: `cargo test`')) 'AGENTS.md lists the test command'
+Check ($agents.Contains('In an unattended run')) 'AGENTS.md has the rule for unattended runs'
+Check ($agentFile.Contains('Unattended runs:')) 'build agent has the rule for unattended runs'
 $settings = Read-Text (Join-Path $repo '.claude/settings.json') | ConvertFrom-Json
 Check (@($settings.permissions.allow) -contains 'Bash(cargo:*)') 'claude settings allow cargo'
 Check (@($settings.permissions.deny) -contains 'Bash(git push:*)') 'claude settings deny git push'
