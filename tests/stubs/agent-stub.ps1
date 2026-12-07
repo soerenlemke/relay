@@ -19,7 +19,7 @@ for ($i = 0; $i -lt $cliArgs.Count; $i++) {
     elseif ($a -eq '--agent') { $role = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-i') { $prompt = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-p') { $prompt = [string]$cliArgs[$i + 1]; $oneShot = $true; $i++ }
-    elseif ($a -eq '--model' -or $a -eq '--permission-mode') { $i++ }
+    elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns') { $i++ }
     elseif (-not $a.StartsWith('-')) { $prompt = $a }
 }
 $resume = $cliArgs -contains '--continue'
@@ -38,6 +38,14 @@ if ($oneShot -and $prompt -match 'to (\.relay/feedback\.md)') {
 if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
     $bodyPath = Join-Path (Get-Location) $Matches[1]
     [System.IO.File]::WriteAllText($bodyPath, "## Summary`n`nstub body`n`nGenerated with [Claude Code](https://claude.com/claude-code)`n", (New-Object System.Text.UTF8Encoding $false))
+    exit 0
+}
+
+# One-shot review in autopilot: answer with a verdict line.
+# RELAY_STUB_VERDICT=changes asks for changes, =none gives no verdict.
+if ($oneShot -and $role -eq 'review' -and $prompt -match 'Verdict: ship') {
+    if ($env:RELAY_STUB_VERDICT -eq 'changes') { Write-Output "Findings.`nVerdict: changes`n`n## Feedback for the build agent`n`nFix the stub." }
+    elseif ($env:RELAY_STUB_VERDICT -ne 'none') { Write-Output "Looks good.`nVerdict: ship" }
     exit 0
 }
 

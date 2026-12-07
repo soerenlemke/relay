@@ -244,6 +244,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 research "What do you want to build?"
 # read and approve the spec, commit and push
 .\scripts\relay.ps1 check 001                           # spec format, fields, large tasks
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp          # unattended run, draft PR to main
 .\scripts\relay.ps1 run 001                             # build, review, ship task by task
 .\scripts\relay.ps1 status                              # specs, progress, open worktrees
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
@@ -251,8 +252,8 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 ```
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
-For unattended runs on an integration branch, see
-[docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental, manual for now).
+For unattended runs on an integration branch (`relay autopilot`), see
+[docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental).
 
 ## GitHub Enterprise
 

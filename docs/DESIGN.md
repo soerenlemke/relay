@@ -68,8 +68,8 @@
   feedback and PR body prompts, GLOSSARY.md may be absent
 - [x] `f` hands the review feedback to the build agent automatically
 - [x] Optional logging: tool calls and skills per session (`-Log`, `relay log`)
-- [ ] `relay autopilot`: unattended runs on an integration branch, as
-  described in [AUTOPILOT.md](AUTOPILOT.md)
+- [x] `relay autopilot`: unattended runs on an integration branch
+  ([AUTOPILOT.md](AUTOPILOT.md)); Copilot flags still to confirm in a real run
 - [ ] Bitbucket / GitLab support for `ship`
 - [ ] Cross-platform CLI (single binary) instead of PowerShell
 - [ ] Org-wide rollout via `.github-private` agents

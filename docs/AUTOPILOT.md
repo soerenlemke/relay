@@ -1,145 +1,121 @@
 # Autopilot: unattended runs (experimental)
 
 `relay run` stops after every task and waits for you: ship, feedback or quit.
-Autopilot runs the same loop without you. A Claude Code session acts as the
-orchestrator, builds approved tasks one after another on an integration
-branch, and you review the whole result in one pull request.
+`relay autopilot` runs the same loop without you. It builds the open tasks of
+approved specs one after another on an integration branch, and you review the
+whole result in one draft pull request to `main`.
 
-This page describes how it was done by hand in a real project: a TypeScript
-web app, about 90 tasks in one evening and two night runs (December 2026). There is no
-`relay autopilot` command yet; see issue #1 and the roadmap in
-[DESIGN.md](DESIGN.md). Smaller follow-ups are collected in issue #2.
+```powershell
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp -DryRun   # what would run
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp
+```
+
+The command grew out of manual runs in a real project (a TypeScript web app,
+about 90 tasks in one evening and two night runs, December 2026); the lessons
+are at the end of this page.
 
 ## When to use it
 
-- You have several approved specs and want them built overnight or while you
-  are away.
-- The checks (format, lint, unit tests, and e2e for UI work) are good enough
-  that a green run means something.
+- You have approved specs and want them built overnight or while you are away.
+- The checks (format check, lint, tests) are good enough that a green run
+  means something.
 - You accept reviewing a larger diff at the end instead of one per task.
 
-Do not use it for a spec you have not read, or for work that touches `main`,
-production data or secrets.
+Do not use it for a spec you have not read. It never touches `main`.
 
-## Where the human checkpoints move
+## What it does
 
-| relay run                     | Autopilot                                              |
-|-------------------------------|--------------------------------------------------------|
-| You approve each spec         | Same, plus a plan with order, models and rules         |
-| You read each diff and ship   | The review agent checks each diff; the orchestrator ships to the integration branch |
-| Each task merges into `main`  | Tasks fast-forward an integration branch (e.g. `mvp`); one draft PR to `main` |
-| You answer open questions     | The orchestrator picks the smallest reversible reading and logs it |
+1. Checks every spec (`relay check`) and refuses specs that are not approved.
+2. Checks out the integration branch in a worktree next to the repository
+   (`../<repo>-<branch>`), creates it from `main` if needed and merges the
+   latest `main` into it. A merge conflict stops the run.
+3. For each open task, in the given spec order:
+   - a worktree `../<repo>-<spec>-t<N>` on `task/<spec>-t<N>` from the
+     integration branch,
+   - the build agent, non-interactive, told that nobody can answer,
+   - relay runs `commands.formatCheck`, `lint` and `test` itself; a failure
+     goes back to a new build session as `.relay/feedback.md`,
+   - the review agent, non-interactive, ending with `Verdict: ship` or
+     `Verdict: changes` plus "Feedback for the build agent",
+   - up to `autopilot.maxRounds` feedback rounds, then
+   - commit, fast-forward and push of the integration branch, worktree removed.
+4. Writes `docs/autopilot/LOG.md` (one line per task) and
+   `docs/autopilot/QUESTIONS.md` (open manual checks, listed files that were
+   not changed, stopped tasks) on the integration branch.
+5. Creates or updates a draft pull request integration branch -> `main`
+   (without a logged-in GitHub CLI it prints the compare link).
 
-The principle stays: every diff passes a human before `main`. Agents still
-never commit; a helper script does the git work.
+A task that is still not good after the last round, or a review without a
+verdict twice, stops the whole run with exit code 1. Its worktree stays, and
+the reason is in `QUESTIONS.md`. Run the command again after fixing it: it
+continues with the first unticked task on the integration branch.
 
-## Files
+## Configuration
 
-All in the target repository, committed:
-
-- `docs/autopilot/PLAN.md`: what to build in which order, which model per
-  task, the rules below, and how to start. Your approval lives here, with date
-  and the exact scope ("specs 010 and 002 on branch mvp, never main").
-- `docs/autopilot/LOG.md`: one table row per finished task: time, task id,
-  checks run, anything unusual. Later runs use it to see where to continue.
-- `docs/autopilot/QUESTIONS.md`: every interpretation the orchestrator chose,
-  every deviation from a spec, every manual check it could not do.
-- A draft pull request from the integration branch to `main`, updated after
-  each spec: what is done, how to run it locally, open questions.
-
-## The loop per task
-
-Task ids are `<spec>-t<N>`, e.g. `004-t3`. A small helper script mirrors
-`relay.ps1` (worktree per task, checks, commit). In a Linux cloud session
-without PowerShell it was a Bash script with four commands:
-
-```bash
-#!/usr/bin/env bash
-# Autopilot helper: one worktree per task on top of the integration branch.
-set -euo pipefail
-MAIN=$(cd "$(dirname "$0")/.." && pwd); WT=$(dirname "$MAIN")/wt; BASE=${BASE:-mvp}
-cmd=$1; id=$2
-case "$cmd" in
-  start)  git -C "$MAIN" worktree add -q "$WT/$id" -b "task/$id" "$BASE" ;;
-  check)  cd "$WT/$id"; npm run format:check; npm run lint; npm test
-          if [ "${3:-}" = ui ]; then npm run build; npm run test:e2e; fi ;;
-  stage)  # rebase first, so the review diff shows only this task
-          cd "$WT/$id"; git add -A; git stash -q; git rebase -q "$BASE"; git stash pop -q
-          git add -A; git diff --cached --stat "$BASE" ;;
-  finish) msg=$3; note=$4; cd "$WT/$id"
-          printf '| %s | %s | %s |\n' "$(date '+%d.%m. %H:%M')" "$id" "$note" >> docs/autopilot/LOG.md
-          npx prettier --write docs/autopilot/LOG.md >/dev/null   # or the repo's formatter
-          git add -A; git commit -q -m "$msg"; git rebase -q "$BASE"
-          cd "$MAIN"; git checkout -q "$BASE"; git merge -q --ff-only "task/$id"
-          git push -q origin "$BASE"; git worktree remove "$WT/$id"; git branch -q -d "task/$id" ;;
-esac
+```json
+"autopilot": {
+  "branch": "autopilot",
+  "maxRounds": 2,
+  "logDir": "docs/autopilot",
+  "maxTurns": 200
+}
 ```
 
-The orchestrator then does, for each task:
+`-Branch` overrides `branch`. `maxTurns` limits Claude Code sessions.
+Check commands are split on spaces; use a script for anything with quotes or
+pipes.
 
-1. `start <id>`
-2. Start the `build` agent with the spec path, the task number and the
-   absolute worktree path. Pick the model from the plan.
-3. `check <id> [ui]`. On failure, send the output back to the same build
-   agent.
-4. `stage <id>`, then start the `review` agent with spec, task and
-   `git diff --cached <base>`.
-5. Send the review's feedback to the same build agent, at most two rounds.
-   After that the orchestrator decides: ship, or log the task in
-   `QUESTIONS.md` and stop.
-6. `finish <id> "<commit message>" "<checks> | <notes>"`
+## Permissions
 
-## Rules for the orchestrator
+Nobody answers a permission prompt in an unattended run, so a prompt stalls
+the run. Allow everything the agents need up front: the shell commands in
+`shellAllow` (written into `.claude/settings.json` and the Copilot
+`--allow-tool` list). Copilot calls get `--no-ask-user`. Research needs web
+access; do it before you leave.
 
-Put these in `PLAN.md`. They replace the questions a human would answer.
+## Running it without you
 
-- Never push or merge to `main`, never force-push.
-- An open question in a spec counts as decided with the spec's recommendation.
-- A spec that is unclear or contradicts the code: choose the smallest reading
-  that is easy to change later, and log it. Skip a task only if no later task
-  depends on it; otherwise stop and document the state.
-- A file outside the task's **Files** list may change only if the acceptance
-  criteria cannot be met otherwise, with the smallest change, a test, and a
-  line in `QUESTIONS.md`. (The interactive rule "stop and explain" does not
-  work when nobody is there.)
-- Tell the build agent in its prompt that the run is unattended. The build
-  agent template then applies both rules above instead of stopping.
-- A check that still fails after two rounds: do not ship, log it, stop.
-- No new dependencies except those a spec names.
-- `(manual)` acceptance items stay open and go to `QUESTIONS.md`.
+Use any scheduler that can start PowerShell in the repository:
 
-## Starting runs without you
+```powershell
+# Windows Task Scheduler, action:
+powershell -NoProfile -File C:\dev\my-repo\scripts\relay.ps1 autopilot 004,007 -Branch mvp
+```
 
-Each run is a scheduled Claude Code task (or a cron job calling `claude -p`)
-with a self-contained prompt: which repository, which branch, which specs,
-your approval with date, "ask nothing, decide by the plan and document", and
-a summary at the end. Use a permission mode that does not stop for approval,
-and a push notification when the run ends.
+```bash
+# cron, PowerShell 7 on Linux:
+30 23 * * * cd /srv/my-repo && pwsh -NoProfile -File scripts/relay.ps1 autopilot 004,007 -Branch mvp >> .relay/autopilot.log 2>&1
+```
 
-Runs can be chained. Run 2 waits until `LOG.md` on the integration branch
-contains the last task of run 1 (e.g. `013-t10`), or until 30 minutes pass
-without a new commit; it checks every 15 minutes.
+A Claude Code scheduled task can call the same command. Do not push to the
+integration branch yourself while a run is active.
 
-## Lessons from the first runs
+## Rules the agents follow
+
+The build agent template has a section for unattended runs: an unclear spec
+gets the smallest reading that is easy to change later; a file outside the
+task's **Files** list changes only if the acceptance criteria cannot be met
+otherwise, minimally and with a test. Both are explained in the spec's
+implementation notes. `(manual)` acceptance items stay open and end up in
+`QUESTIONS.md`.
+
+## Lessons from the manual runs
 
 - **Branch names.** A task branch `mvp/001-t1` cannot exist next to a branch
-  `mvp` in git. Use `task/<id>`.
-- **Rebase before review.** When the integration branch moved, the review
-  diff showed other tasks' changes until `stage` rebased first.
-- **Do not push to the integration branch while a run is active.** The run's
-  fast-forward fails. Put new specs on a side branch (`specs/run5`) and let
-  the next run copy them over.
+  `mvp` in git; autopilot uses `task/<spec>-t<N>`.
+- **Rebase before review and commit.** When the integration branch moved, the
+  diff showed other tasks' changes.
+- **Do not push to the integration branch during a run.** The run's
+  fast-forward fails. Put new specs on `main` (autopilot merges it in) or on a
+  side branch.
 - **Permission prompts block everything.** A research agent waited all night
-  for a web-fetch approval. Do research before you leave, or allow the tools
-  in advance.
-- **Specs written ahead go stale.** A spec built after three other specs
-  needs a line like "Read each file first; if it differs from this
-  description, make the smallest fitting change and note it."
-- **Format the log.** Appending a table row broke the format check until the
-  helper ran the formatter.
-- **Template leftovers.** Research agents copied template hints into specs;
-  `relay check` should flag them.
+  for a web-fetch approval.
+- **Specs written ahead go stale.** A spec built after other specs needs a
+  "State at build time" note; the research agent template asks for it.
+- **Log lines, not tables.** Markdown formatters rewrite tables; list items
+  survive the format check.
+- **Template leftovers.** `relay check` warns about them.
 - **Cancelled CI jobs look like failures.** With `cancel-in-progress`, quick
   successive commits cancel older runs. Only the newest commit counts.
-- **Models per task.** Hard tasks (data model, sync, migrations) went to a
-  strong model, the rest to a cheaper one; the plan named them per task.
+- **Models per task.** Hard tasks went to a strong model; a task can say so
+  with `- **Model:** strong`.
