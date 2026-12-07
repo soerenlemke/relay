@@ -56,8 +56,9 @@ s  -> commit, push, pull request, merge, worktree removed
 
 - git, PowerShell (Windows PowerShell 5.1, or PowerShell 7 on Windows and
   Linux; macOS should work but is untested)
-- [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli)
-  and/or [Claude Code](https://code.claude.com)
+- [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli),
+  [Claude Code](https://code.claude.com) and/or, experimental,
+  [Grok Build](https://docs.grok.com/build/overview) (`grok`, beta, SuperGrok or X Premium+)
 - Optional: [GitHub CLI](https://cli.github.com) for pull requests and merging
 - Included and optional: [mattpocock/skills](https://github.com/mattpocock/skills)
   for test-first building, deeper reviews, PR bodies and retrospectives
@@ -111,7 +112,7 @@ Running `install.ps1` again updates the managed files and keeps your config.
 }
 ```
 
-- `provider`: `copilot` or `claude`, per role.
+- `provider`: `copilot`, `claude` or `grok` (Grok Build, experimental), per role. See below.
 - `model`: a model name your plan offers, or `auto`. Use a strong model for
   research and review and a cheap one for build.
 - `github.host`: your GitHub Enterprise hostname, e.g. `github.example.com`
@@ -132,6 +133,16 @@ Running `install.ps1` again updates the managed files and keeps your config.
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
+
+**Grok Build (experimental).** Grok Build has no flag to start a session as a
+custom agent. relay passes the agent's instructions (the body of
+`.github/agents/<role>.agent.md`) with `--rules`, the model with `-m`, and the
+review agent runs without the `Edit` tool (`--disallowed-tools Edit`).
+Non-interactive calls (`autopilot`, PR bodies, saved feedback) use `-p` with
+`--always-approve`, because nobody can answer a prompt there. Grok Build reads
+`AGENTS.md`; whether it uses relay's skills in `.claude/skills` is not
+confirmed. Shell rules from `shellAllow` are not passed yet: in interactive
+sessions Grok Build asks as configured in `~/.grok/config.toml`.
 
 ## Skills (optional)
 

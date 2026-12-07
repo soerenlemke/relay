@@ -59,6 +59,7 @@
 - [x] `relay check`, review rounds in `run`, contribution guide and templates,
   warning for listed files that were not changed
 - [ ] `relay done`: spec lifecycle and summary (idea from OpenSpec)
+- [x] Grok Build as a third provider (`grok`, experimental; real-run check open)
 - [ ] Optional `copilot-cloud` build provider (Copilot coding agent)
 - [ ] `Depends on:` between tasks, parallel independent tasks
 - [x] `(manual)` acceptance items, main-folder spec guard, `attribution`

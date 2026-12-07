@@ -19,7 +19,13 @@ for ($i = 0; $i -lt $cliArgs.Count; $i++) {
     elseif ($a -eq '--agent') { $role = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-i') { $prompt = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-p') { $prompt = [string]$cliArgs[$i + 1]; $oneShot = $true; $i++ }
-    elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns') { $i++ }
+    # Grok Build gets the agent's instructions as rules instead of an agent name.
+    elseif ($a -eq '--rules') {
+        if ([string]$cliArgs[$i + 1] -match '^You (are|help) the (\w+)') { $role = $Matches[2] }
+        $i++
+    }
+    elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns' -or $a -eq '-m' -or
+            $a -eq '--output-format' -or $a -eq '--disallowed-tools') { $i++ }
     elseif (-not $a.StartsWith('-')) { $prompt = $a }
 }
 $resume = $cliArgs -contains '--continue'
