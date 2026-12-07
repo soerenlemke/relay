@@ -243,6 +243,27 @@ function Get-TranscriptArgs($log, [string]$provider) {
     return @()
 }
 
+# Grok Build (provider 'grok') cannot start a session as a custom agent, so
+# relay appends the agent's instructions, the body of
+# .github/agents/<name>.agent.md, as rules. The review agent loses the Edit
+# tool, so it can read and run checks but not change files.
+function Get-GrokAgentArgs([string]$agentName, [string]$role) {
+    $extra = @()
+    if ($agentName) {
+        $file = Join-Path $root ".github/agents/$agentName.agent.md"
+        if (Test-Path $file) {
+            $text = [System.IO.File]::ReadAllText($file) -replace "`r`n", "`n"
+            $body = ($text -replace '(?s)^---\n.*?\n---\n', '').Trim()
+            # Windows PowerShell 5.1 does not escape double quotes in native
+            # arguments, so a quote would split the rules into several arguments.
+            $body = $body -replace '"', "'"
+            if ($body) { $extra += @('--rules', $body) }
+        }
+        if ($role -eq 'review') { $extra += @('--disallowed-tools', 'Edit') }
+    }
+    return $extra
+}
+
 # Starts the agent for a role with the provider and model from the config.
 # Returns when the human ends the session (/exit).
 # $agentName '' starts the tool without a relay agent (used by retro).
@@ -269,8 +290,14 @@ function Invoke-Agent([string]$role, [string]$workdir, [string]$prompt, [bool]$r
         if ($resume) { $cliArgs += '--continue' }
         if ($prompt) { $cliArgs += $prompt }
         $exe = 'claude'
+    } elseif ($cfg.provider -eq 'grok') {
+        $cliArgs = @(Get-GrokAgentArgs $agentName $role)
+        if ($model -and $model -ne 'auto') { $cliArgs += @('-m', $model) }
+        if ($resume) { $cliArgs += '--continue' }
+        if ($prompt) { $cliArgs += $prompt }
+        $exe = 'grok'
     } else {
-        throw "Unknown provider '$($cfg.provider)' for role '$role'. Use 'copilot' or 'claude'."
+        throw "Unknown provider '$($cfg.provider)' for role '$role'. Use 'copilot', 'claude' or 'grok'."
     }
 
     $agentLog = Start-AgentLog $label $role $workdir $resume
@@ -342,6 +369,13 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($script:unattended) { $cliArgs += '--no-ask-user' }
         if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
         $exe = 'copilot'
+    } elseif ($cfg.provider -eq 'grok') {
+        # Headless runs cannot answer a permission prompt; the review agent
+        # still has no Edit tool (Get-GrokAgentArgs).
+        $cliArgs = @('-p', $prompt, '--output-format', 'plain', '--no-auto-update', '--always-approve') + @(Get-GrokAgentArgs $agentName $role)
+        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns) }
+        if ($model -and $model -ne 'auto') { $cliArgs += @('-m', $model) }
+        $exe = 'grok'
     } else {
         $cliArgs = @('-p', $prompt)
         if ($agentName) { $cliArgs = @('--agent', $agentName) + $cliArgs }

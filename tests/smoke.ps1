@@ -445,6 +445,46 @@ try {
     $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
     Check ($apQuestions -match '007-t1: stopped') 'autopilot: stop recorded in QUESTIONS.md'
 
+    # --- provider grok ---------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# provider grok'
+    $configPath = Join-Path $repo 'relay.config.json'
+    $savedConfig = Read-Text $configPath
+    $config = $savedConfig | ConvertFrom-Json
+    foreach ($r in @('research', 'build', 'review')) { $config.roles.$r.provider = 'grok'; $config.roles.$r.model = 'grok-code' }
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $grokSpec = "# 008 - Grok`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Grok step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/008-grok.md'), $grokSpec, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'grok spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+
+    $out = (& $relay doctor 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'ok\s+grok \(for research, build, review\)') "doctor finds grok ($out)"
+
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay autopilot 008 | Out-Null
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    $gBuild = @($agentLines | Where-Object { $_ -like 'grok|build|*' })
+    Check ($gBuild.Count -eq 1) "grok: one headless build ($($agentLines -join ' / '))"
+    Check ($gBuild.Count -eq 1 -and $gBuild[0] -like '*-p Implement task 1*--always-approve --rules You are the build agent*') 'grok: build gets -p, always-approve and the agent as rules'
+    Check ($gBuild.Count -eq 1 -and $gBuild[0] -like '*-m grok-code*' -and $gBuild[0] -like '*--max-turns 200*') 'grok: model and max turns'
+    $gReview = @($agentLines | Where-Object { $_ -like 'grok|review|*' })
+    Check ($gReview.Count -eq 1 -and $gReview[0] -like '*--disallowed-tools Edit*') 'grok: review runs without the Edit tool'
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git log --format=%s origin/autopilot) -join "`n") -match 'Grok step \(spec 008, task 1\)') 'grok: autopilot ships the task'
+
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay research 'How should we cache tiles?' | Out-Null
+    $line = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'grok|research|*' }) | Select-Object -First 1
+    Check ($line -and $line -like '*--rules You are the research agent*' -and $line -like '*How should we cache tiles?*' -and $line -notlike '*-p *') "grok: interactive research with the prompt ($line)"
+
+    Invoke-Git checkout -q -- docs/specs/001-demo.md | Out-Null   # the stub research agent rewrites it
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'back to the previous providers' | Out-Null
+    Invoke-Git push -q | Out-Null
+
     # --- retro ----------------------------------------------------------------
     & $relay retro | Out-Null
     $line = (Get-Content $env:RELAY_STUB_LOG | Select-Object -Last 1)

@@ -19,12 +19,20 @@ for ($i = 0; $i -lt $cliArgs.Count; $i++) {
     elseif ($a -eq '--agent') { $role = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-i') { $prompt = [string]$cliArgs[$i + 1]; $i++ }
     elseif ($a -eq '-p') { $prompt = [string]$cliArgs[$i + 1]; $oneShot = $true; $i++ }
-    elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns') { $i++ }
+    # Grok Build gets the agent's instructions as rules instead of an agent name.
+    elseif ($a -eq '--rules') {
+        if ([string]$cliArgs[$i + 1] -match '^You (are|help) the (\w+)') { $role = $Matches[2] }
+        $i++
+    }
+    elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns' -or $a -eq '-m' -or
+            $a -eq '--output-format' -or $a -eq '--disallowed-tools') { $i++ }
     elseif (-not $a.StartsWith('-')) { $prompt = $a }
 }
 $resume = $cliArgs -contains '--continue'
 
-Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$($cliArgs -join ' ')"
+# One log line per call: multi-line arguments (Grok rules) are flattened.
+$joinedArgs = ($cliArgs -join ' ') -replace "\r?\n", ' '
+Add-Content -Path $env:RELAY_STUB_LOG -Value "$Tool|$role|$resume|$prompt|$(Get-Location)|$joinedArgs"
 
 # One-shot job: save the review feedback.
 if ($oneShot -and $prompt -match 'to (\.relay/feedback\.md)') {
