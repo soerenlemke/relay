@@ -251,6 +251,8 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 ```
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
+For unattended runs on an integration branch, see
+[docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental, manual for now).
 
 ## GitHub Enterprise
 
