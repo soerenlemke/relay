@@ -308,6 +308,19 @@ try {
     Check ($msg -like '*has problems*') 'run refuses a broken spec'
     Remove-Item $badSpec
 
+    # --- autopilot: guards and dry run -------------------------------------------
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay autopilot 001 -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match '001 task 2: Second step') "autopilot -DryRun lists the open task ($out)"
+    Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot -DryRun starts no agent'
+    $msg = Get-ThrownMessage { & $relay autopilot 001 -Branch main }
+    Check ($msg -like '*never on main*') "autopilot refuses main ($msg)"
+    $draftSpec = Join-Path $repo 'docs/specs/006-draft.md'
+    [System.IO.File]::WriteAllText($draftSpec, "# 006 - Draft`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - One`n`n- **Files:** ``a.txt`` (create)`n- **Do:** it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n", $utf8)
+    $msg = Get-ThrownMessage { & $relay autopilot 006 }
+    Check ($msg -like '*not approved*') "autopilot refuses a draft spec ($msg)"
+    Remove-Item $draftSpec
+
     # --- status and doctor ----------------------------------------------------
     Write-Host ''
     Write-Host '# status, doctor'
@@ -318,6 +331,7 @@ try {
     Check ($out -match 'ok\s+copilot') 'doctor finds copilot'
     Check ($out -match 'ok\s+relay [0-9a-f]{7}') 'doctor shows the installed relay version'
     Check ($out -match 'WARN\s+GitHub CLI not logged in') 'doctor warns about gh without login'
+    Check ($out -match 'WARN\s+autopilot:') 'doctor has an autopilot line'
     Check ($out -match 'ok\s+skills vendored') 'doctor finds the vendored skills'
     Check ($out -match 'WARN\s+skills plugin also installed for claude') 'doctor warns when skills would load twice'
     Check ($out -match 'Ready\.') 'doctor: nothing required missing'
@@ -352,6 +366,84 @@ try {
     $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match '2/2 done, all done') 'status: spec 001 complete'
     $env:RELAY_STUB_GH = ''
+
+    # --- autopilot ------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# autopilot'
+    $config = Read-Text (Join-Path $repo 'relay.config.json') | ConvertFrom-Json
+    $config.commands = [pscustomobject]@{ format = 'checkcmd format'; formatCheck = ''; lint = ''; test = 'checkcmd test' }
+    [System.IO.File]::WriteAllText((Join-Path $repo 'relay.config.json'), ($config | ConvertTo-Json -Depth 10), $utf8)
+    $autoSpec = "# 004 - Auto`n`n**Status:** approved`n`n## Tasks`n`n" +
+        "### [ ] Task 1 - First auto step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n  - [ ] (manual) look at it`n`n" +
+        "### [ ] Task 2 - Second auto step`n`n- **Files:** ``auto2.txt`` (create)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/004-auto.md'), $autoSpec, $utf8)
+    $nextSpec = "# 005 - Next`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Next step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/005-next.md'), $nextSpec, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'autopilot specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $mainBefore = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $env:RELAY_STUB_GH = 'ok'
+    $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    $env:RELAY_STUB_GH = ''
+    Invoke-Git fetch -q origin | Out-Null
+    $mainAfter = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+    Check ($mainAfter -eq $mainBefore) 'autopilot: main on the remote unchanged'
+    $subjects = (Invoke-Git log --format=%s origin/autopilot) -join "`n"
+    Check ($subjects -match 'Second auto step \(spec 004, task 2\)') "autopilot: task 2 of 004 on the branch ($out)"
+    Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot: spec 005 built as well'
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    $builds = @($agentLines | Where-Object { $_ -like 'copilot|build|*' })
+    Check ($builds.Count -eq 3) "autopilot: one build per task ($($builds.Count))"
+    Check ($builds.Count -gt 0 -and $builds[0] -like '*--agent=build -p *' -and $builds[0] -like '*--no-ask-user*') 'autopilot: non-interactive copilot build with the build agent'
+    Check ($builds.Count -gt 0 -and $builds[0] -like '*unattended run*') 'autopilot: build prompt says the run is unattended'
+    Check ($builds.Count -eq 3 -and $builds[0] -like '*004-auto.md*' -and $builds[2] -like '*005-next.md*') 'autopilot: specs in the given order'
+    $reviews = @($agentLines | Where-Object { $_ -like 'claude|review|*' })
+    Check ($reviews.Count -eq 3 -and $reviews[0] -like '*--agent review -p *') 'autopilot: non-interactive claude review'
+    Check ($reviews.Count -gt 0 -and $reviews[0] -notlike '*acceptEdits*') 'autopilot: review without edit rights'
+    $apLog = (Invoke-Git show origin/autopilot:docs/autopilot/LOG.md) -join "`n"
+    Check ($apLog -match '004-t2 - checks ok') "autopilot: LOG.md lists the task ($apLog)"
+    $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($apQuestions -match '004-t1: open acceptance item: \(manual\) look at it') 'autopilot: QUESTIONS.md lists the manual check'
+    Check ($apQuestions -match '004-t2: listed file not changed: auto2\.txt') 'autopilot: QUESTIONS.md lists an untouched file'
+    Check (@($agentLines | Where-Object { $_ -like 'gh|pr create|*--draft*--head autopilot*' }).Count -ge 1) 'autopilot: draft pull request created'
+    Check (-not (Test-Path (Join-Path $tmp 'demo-004-t1'))) 'autopilot: task worktree removed after shipping'
+
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_PR_COUNT = '1'
+    $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_PR_COUNT = ''
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'copilot|*' -or $_ -like 'claude|*' }).Count -eq 0) 'autopilot: a second run starts no agent'
+    Check ($out -match 'all tasks done') 'autopilot: a second run reports all tasks done'
+    Check (@($agentLines | Where-Object { $_ -like 'gh|pr edit|*' }).Count -ge 1) 'autopilot: an open pull request is edited'
+
+    $stopSpec = "# 007 - Stop`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Never good`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/007-stop.md'), $stopSpec, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'spec 007' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $env:RELAY_STUB_VERDICT = 'changes'
+    # Windows PowerShell 5.1 turns the child's stderr into errors under 'Stop'.
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& $psExe -NoProfile -File $relay autopilot 007 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    $env:RELAY_STUB_VERDICT = ''
+    Check ($code -ne 0) 'autopilot: exit code 1 when a task stops'
+    Check ($out -match 'stopped at task 1 of spec 007') "autopilot: stop reason shown ($out)"
+    Check ($out -match 'compare/main\.\.\.autopilot') 'autopilot: compare link without a logged-in gh'
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*' }).Count -eq 3) 'autopilot: first review plus two feedback rounds'
+    Check (@($agentLines | Where-Object { $_ -like 'copilot|build|*Apply*feedback*' -or $_ -like 'copilot|build|*apply the feedback*' }).Count -eq 2) 'autopilot: feedback goes to new build sessions'
+    Check (Test-Path (Join-Path $tmp 'demo-007-t1')) 'autopilot: worktree kept after a stop'
+    Invoke-Git fetch -q origin | Out-Null
+    $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($apQuestions -match '007-t1: stopped') 'autopilot: stop recorded in QUESTIONS.md'
 
     # --- retro ----------------------------------------------------------------
     & $relay retro | Out-Null

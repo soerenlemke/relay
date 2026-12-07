@@ -1,6 +1,7 @@
 # Stub for the GitHub CLI.
 # RELAY_STUB_GH=ok  behaves like a logged-in gh: lists no PRs, records
-#                   "pr create" in the log and merges locally on "pr merge".
+#                   "pr create" and "pr edit" in the log and merges locally
+#                   on "pr merge".
 # anything else     behaves like gh without login: every call fails.
 if ($env:RELAY_STUB_GH -ne 'ok') {
     [Console]::Error.WriteLine('gh stub: not logged in')
@@ -9,7 +10,15 @@ if ($env:RELAY_STUB_GH -ne 'ok') {
 $cliArgs = @($args)
 $joined = $cliArgs -join ' '
 if ($joined -like 'auth status*') { exit 0 }
-if ($joined -like 'pr list*') { Write-Output '0'; exit 0 }
+if ($joined -like 'pr list*') {
+    # RELAY_STUB_PR_COUNT pretends that pull requests are already open.
+    if ($env:RELAY_STUB_PR_COUNT) { Write-Output $env:RELAY_STUB_PR_COUNT } else { Write-Output '0' }
+    exit 0
+}
+if ($joined -like 'pr edit*') {
+    Add-Content -Path $env:RELAY_STUB_LOG -Value "gh|pr edit|$joined"
+    exit 0
+}
 if ($joined -like 'pr create*') {
     $body = ''
     $i = [array]::IndexOf($cliArgs, '--body-file')

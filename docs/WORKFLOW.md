@@ -63,6 +63,17 @@ folder. `ship` asks again if boxes are still open, and also when files listed un
 Read the diff yourself before pressing `s`, for example by adding the worktree
 folder to your editor and opening its git panel.
 
+## Unattended: autopilot
+
+```powershell
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp -DryRun
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp
+```
+
+Builds all open tasks of approved specs without you on an integration branch,
+with checks, review verdicts and feedback rounds, and keeps a draft pull
+request to main. See [AUTOPILOT.md](AUTOPILOT.md).
+
 ## Overview and checks
 
 ```powershell

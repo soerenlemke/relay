@@ -18,16 +18,17 @@
 #   .\scripts\relay.ps1 retro                            improve the agent setup (skills)
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
 #   .\scripts\relay.ps1 check 001                          check a spec before building
+#   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun]   unattended run (docs/AUTOPILOT.md)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot')]
     [string]$Command,
 
-    # Spec number (e.g. 001), or the question for 'research'.
+    # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
     [Parameter(Position = 1)]
     [string]$Target = '',
 
@@ -38,7 +39,10 @@ param(
     # Log tool calls and skills of the agent sessions in .relay/logs.
     [switch]$Log,
     # For 'log': how many sessions to show.
-    [int]$Last = 10
+    [int]$Last = 10,
+    # For 'autopilot': the integration branch (default from the config) and a dry run.
+    [string]$Branch = '',
+    [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 
@@ -69,6 +73,15 @@ $script:shipDone = $false
 # From this review round on, run suggests shipping and a follow-up task.
 $maxRounds = 3
 if ($config.run -and $config.run.maxRounds) { $maxRounds = [int]$config.run.maxRounds }
+# Autopilot: unattended runs on an integration branch (docs/AUTOPILOT.md).
+$autopilot = @{ branch = 'autopilot'; maxRounds = 2; logDir = 'docs/autopilot'; maxTurns = 200 }
+if ($config.autopilot) {
+    foreach ($key in @('branch', 'maxRounds', 'logDir', 'maxTurns')) {
+        if ($config.autopilot.$key) { $autopilot[$key] = $config.autopilot.$key }
+    }
+}
+# True while autopilot runs: agents get no chance to ask anybody.
+$script:unattended = $false
 
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
@@ -314,16 +327,27 @@ function Get-SkillHash([string]$dir) {
 
 # Runs one prompt non-interactively with the tool and model of a role, without
 # a relay agent persona. Used for small jobs such as writing a PR body.
-function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [string]$label = 'once', [bool]$resume = $false) {
+# $agentName runs a relay agent with that role's permissions (autopilot);
+# without it the call gets the build permissions (PR body, saving feedback).
+function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [string]$label = 'once', [bool]$resume = $false, [string]$agentName = '', [string]$modelOverride = '') {
     $cfg = $config.roles.$role
     $model = $cfg.model
+    if ($modelOverride) { $model = $modelOverride }
     if ($cfg.provider -eq 'copilot') {
-        $perm = Get-CopilotPermissions 'build'
+        $permRole = 'build'
+        if ($agentName) { $permRole = $role }
+        $perm = Get-CopilotPermissions $permRole
         $cliArgs = @('-p', $prompt, "--allow-tool=$($perm.allow)", "--deny-tool=$($perm.deny)") + @(Get-CopilotExcluded)
+        if ($agentName) { $cliArgs = @("--agent=$agentName") + $cliArgs }
+        if ($script:unattended) { $cliArgs += '--no-ask-user' }
         if ($model -and $model -ne 'auto') { $cliArgs += "--model=$model" }
         $exe = 'copilot'
     } else {
-        $cliArgs = @('-p', $prompt, '--permission-mode', 'acceptEdits')
+        $cliArgs = @('-p', $prompt)
+        if ($agentName) { $cliArgs = @('--agent', $agentName) + $cliArgs }
+        # The review agent only reads and runs checks; everything else may edit files.
+        if (-not ($agentName -and $role -eq 'review')) { $cliArgs += @('--permission-mode', 'acceptEdits') }
+        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns) }
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         $exe = 'claude'
     }
@@ -725,6 +749,11 @@ function Invoke-RelayDoctor {
     } else {
         Report 'WARN' 'GitHub CLI not installed: ship prints a PR link, -Merge unavailable'
     }
+    if ((Get-Command gh -ErrorAction SilentlyContinue) -and $auth -and $auth.code -eq 0) {
+        Report 'ok' "autopilot: draft pull requests from branch $($autopilot.branch)"
+    } else {
+        Report 'WARN' 'autopilot: without a logged-in GitHub CLI it prints a compare link instead of a draft pull request'
+    }
     if ($config.github -and $config.github.host) { Report 'ok' "GitHub host $($config.github.host)" }
 
     foreach ($name in @('format', 'lint', 'test')) {
@@ -1019,6 +1048,254 @@ function Invoke-RelayRun([string]$spec, [int]$task) {
 }
 
 # ---------------------------------------------------------------------------
+# Autopilot: unattended runs on an integration branch (docs/AUTOPILOT.md)
+# ---------------------------------------------------------------------------
+
+# Runs git and throws with its output when it fails.
+function Invoke-GitChecked([string[]]$arguments) {
+    $r = Invoke-Quiet 'git' $arguments
+    if ($r.code -ne 0) { throw "git $($arguments -join ' ') failed: $($r.output)" }
+    return $r.output
+}
+
+# Appends one line to a Markdown file under the autopilot log folder, creating
+# it with a heading first. UTF-8 without BOM, LF line endings.
+function Add-AutopilotLine([string]$dir, [string]$name, [string]$heading, [string]$line) {
+    $folder = Join-Path $dir $autopilot.logDir
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $file = Join-Path $folder $name
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $text = "# $heading`n`n"
+    if (Test-Path $file) { $text = ([System.IO.File]::ReadAllText($file, $enc) -replace "`r`n", "`n").TrimEnd("`n") + "`n" }
+    [System.IO.File]::WriteAllText($file, $text + $line + "`n", $enc)
+}
+
+# Reads "Verdict: ship" or "Verdict: changes" from the review's answer; the
+# last such line counts. Returns 'ship', 'changes' or 'missing'.
+function Get-ReviewVerdict([string]$text) {
+    $found = [regex]::Matches($text, '(?im)^\W*verdict\W*:\W*(ship|changes)\b')
+    if ($found.Count -eq 0) { return 'missing' }
+    return $found[$found.Count - 1].Groups[1].Value.ToLower()
+}
+
+# Runs the configured format check, lint and test commands in a worktree.
+# Commands are split on spaces (no quotes, no pipes).
+function Invoke-AutopilotChecks([string]$worktree) {
+    foreach ($name in @('formatCheck', 'lint', 'test')) {
+        $cmd = [string]$config.commands.$name
+        if (-not $cmd.Trim() -or $cmd -like 'echo *') { continue }
+        $parts = @($cmd.Trim() -split '\s+')
+        $rest = @()
+        if ($parts.Count -gt 1) { $rest = $parts[1..($parts.Count - 1)] }
+        Push-Location $worktree
+        try { $r = Invoke-Quiet $parts[0] $rest } finally { Pop-Location }
+        if ($r.code -ne 0) {
+            $tail = (@($r.output -split "`n") | Select-Object -Last 60) -join "`n"
+            return @{ ok = $false; name = $name; command = $cmd; tail = $tail }
+        }
+    }
+    return @{ ok = $true }
+}
+
+# Checks out the integration branch in its own worktree next to the repo,
+# creating it from main when needed, and merges the latest main into it.
+function Initialize-Integration([string]$branch) {
+    Update-Main
+    $dir = Join-Path $parent ("$repoName-" + ($branch -replace '[\\/]', '-'))
+    Invoke-GitChecked @('-C', $root, 'fetch', '-q', 'origin') | Out-Null
+    $hasLocal  = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/heads/$branch")).code -eq 0
+    $hasRemote = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/remotes/origin/$branch")).code -eq 0
+    if (-not (Test-Path $dir)) {
+        if ($hasLocal) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', $dir, $branch) | Out-Null }
+        elseif ($hasRemote) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', '-b', $branch, $dir, "origin/$branch") | Out-Null }
+        else { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', '-b', $branch, $dir, "origin/$mainBranch") | Out-Null }
+    }
+    if ($hasRemote) { Invoke-GitChecked @('-C', $dir, 'merge', '-q', '--ff-only', "origin/$branch") | Out-Null }
+    $merge = Invoke-Quiet 'git' @('-C', $dir, 'merge', '-q', '--no-edit', "origin/$mainBranch")
+    if ($merge.code -ne 0) {
+        Invoke-Quiet 'git' @('-C', $dir, 'merge', '--abort') | Out-Null
+        throw "Merging $mainBranch into $branch failed (conflict?). Resolve it in $dir, push, then run autopilot again."
+    }
+    Invoke-GitChecked @('-C', $dir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
+    return $dir
+}
+
+# Records why a task stopped, commits that note on the integration branch
+# alone and throws, so the run ends with exit code 1.
+function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason) {
+    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree"
+    Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec stopped") | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'push', '-q', 'origin', $branch) | Out-Null
+    Update-AutopilotPr $branch $intDir
+    throw "Autopilot stopped at task $task of spec ${spec}: $reason. See $($autopilot.logDir)/QUESTIONS.md on $branch."
+}
+
+# Build, checks and review for one task, up to maxRounds feedback rounds,
+# then commit and fast-forward the integration branch.
+function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch) {
+    $script:ctxSpec = $spec; $script:ctxTask = $task
+    $specFile = Get-SpecFile $spec
+    $worktree = Get-Worktree $spec $task
+    $taskBranch = "task/$spec-t$task"
+    if (-not (Test-Path $worktree)) {
+        Invoke-GitChecked @('-C', $intDir, 'worktree', 'add', '-q', '-B', $taskBranch, $worktree, $branch) | Out-Null
+    }
+    $scratch = Join-Path $worktree '.relay'
+    if (-not (Test-Path $scratch)) { New-Item -ItemType Directory -Path $scratch -Force | Out-Null }
+    $feedbackFile = Join-Path $scratch 'feedback.md'
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $model = ''
+    if (Get-Command Get-TaskModel -ErrorAction SilentlyContinue) { $model = Get-TaskModel $specFile $task }
+    $specRel = "docs/specs/$($specFile.Name)"
+    $round = 0; $missing = 0; $builds = 0
+    $needBuild = $true
+    while ($true) {
+        if ($needBuild) {
+            $builds++
+            $prompt = "Implement task $task of $specRel. This is an unattended run: nobody can answer questions."
+            if (Test-Path $feedbackFile) {
+                $prompt += " First apply the feedback in .relay/feedback.md; the earlier work is already in this worktree (see git diff and git status)."
+            }
+            Write-Host "[$spec-t$task] build $builds"
+            Invoke-AgentOnce 'build' $worktree $prompt "build-$spec-t$task" $false 'build' $model | Out-Null
+            if (Test-Path $feedbackFile) { Remove-Item -Force $feedbackFile }
+            $checks = Invoke-AutopilotChecks $worktree
+            if (-not $checks.ok) {
+                if ($round -ge $autopilot.maxRounds) {
+                    Stop-AutopilotTask $spec $task $intDir $branch $worktree "'$($checks.command)' still fails after $round feedback round(s)"
+                }
+                $round++
+                [System.IO.File]::WriteAllText($feedbackFile, "The check '$($checks.command)' failed. Fix it. Last lines of its output:`n`n$($checks.tail)`n", $enc)
+                continue
+            }
+        }
+        Write-Host "[$spec-t$task] review"
+        $reviewPrompt = "Review task $task of $specRel. This is an unattended run: nobody reads your answer before relay acts on it. " +
+                        "Run the checks yourself and compare the diff with the spec. End your answer with the line 'Verdict: ship' " +
+                        "or 'Verdict: changes'. For changes, add a section 'Feedback for the build agent' after it."
+        $review = Invoke-AgentOnce 'review' $worktree $reviewPrompt "review-$spec-t$task" $false 'review'
+        $text = [string]$review.output
+        [System.IO.File]::WriteAllText((Join-Path $scratch 'review.md'), $text + "`n", $enc)
+        $verdict = Get-ReviewVerdict $text
+        if ($verdict -eq 'ship') { break }
+        if ($verdict -eq 'missing') {
+            $missing++
+            if ($missing -ge 2) { Stop-AutopilotTask $spec $task $intDir $branch $worktree 'the review gave no verdict twice' }
+            $needBuild = $false
+            continue
+        }
+        if ($round -ge $autopilot.maxRounds) {
+            Stop-AutopilotTask $spec $task $intDir $branch $worktree "the review still asks for changes after $round feedback round(s)"
+        }
+        $round++
+        $at = $text.IndexOf('Feedback for the build agent')
+        $feedback = $text
+        if ($at -ge 0) { $feedback = $text.Substring($at) }
+        [System.IO.File]::WriteAllText($feedbackFile, $feedback + "`n", $enc)
+        $needBuild = $true
+    }
+
+    # Ship: the build agent ticks the task when it is done.
+    $wtSpec = Join-Path $worktree $specRel
+    $heading = Select-String -Path $wtSpec -Encoding UTF8 -Pattern "^### \[(.)\] Task $task\s+\S\s+(.+)$" | Select-Object -First 1
+    if (-not $heading -or $heading.Matches[0].Groups[1].Value -ne 'x') {
+        Stop-AutopilotTask $spec $task $intDir $branch $worktree 'the build agent did not tick the task'
+    }
+    $message = "feat: $($heading.Matches[0].Groups[2].Value.Trim()) (spec $spec, task $task)"
+    foreach ($item in @(Get-OpenAcceptance $wtSpec $task)) {
+        Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: open acceptance item: $item"
+    }
+    foreach ($file in @(Get-UntouchedFiles $wtSpec $task $worktree)) {
+        Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: listed file not changed: $file"
+    }
+    $note = "- $(Get-Date -Format 'yyyy-MM-dd HH\:mm') - $spec-t$task - checks ok - $builds build(s), $round feedback round(s)"
+    if ($model) { $note += ", model $model" }
+    Add-AutopilotLine $worktree 'LOG.md' 'Autopilot log' $note
+    if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
+    Invoke-GitChecked @('-C', $worktree, 'add', '-A') | Out-Null
+    Invoke-GitChecked @('-C', $worktree, 'commit', '-q', '-m', $message) | Out-Null
+    Invoke-GitChecked @('-C', $worktree, 'rebase', '-q', $branch) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'merge', '-q', '--ff-only', $taskBranch) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'push', '-q', 'origin', $branch) | Out-Null
+    Invoke-GitChecked @('-C', $root, 'worktree', 'remove', '--force', $worktree) | Out-Null
+    Invoke-GitChecked @('-C', $root, 'branch', '-q', '-D', $taskBranch) | Out-Null
+    Write-Host "[$spec-t$task] shipped to $branch"
+}
+
+# Creates or updates the draft pull request integration branch -> main.
+# Without a logged-in GitHub CLI it prints the compare link.
+function Update-AutopilotPr([string]$branch, [string]$intDir) {
+    $remote = ((Invoke-Quiet 'git' @('-C', $root, 'remote', 'get-url', 'origin')).output).Trim() -replace '\.git$', ''
+    $link = "$remote/compare/$mainBranch...$($branch)?expand=1"
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Host "Open the pull request: $link"; return }
+    $count = Invoke-Quiet 'gh' @('pr', 'list', '--head', $branch, '--state', 'open', '--json', 'number', '--jq', 'length')
+    if ($count.code -ne 0) { Write-Host "Open the pull request: $link"; return }
+
+    $body = "Built unattended by relay autopilot; review before merging.`n`n## Done`n`n"
+    $log = Join-Path $intDir (Join-Path $autopilot.logDir 'LOG.md')
+    if (Test-Path $log) { $body += ((Get-Content $log -Encoding UTF8 | Where-Object { $_ -match '^- ' }) -join "`n") + "`n" }
+    $questions = Join-Path $intDir (Join-Path $autopilot.logDir 'QUESTIONS.md')
+    if (Test-Path $questions) {
+        $body += "`n## Questions`n`n" + ((Get-Content $questions -Encoding UTF8 | Where-Object { $_ -match '^- ' } | Select-Object -Last 30) -join "`n") + "`n"
+    }
+    $bodyFile = Join-Path ([System.IO.Path]::GetTempPath()) "relay-autopilot-$([guid]::NewGuid().ToString('N')).md"
+    [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding $false))
+    try {
+        if ([string]$count.output.Trim() -eq '0') {
+            $r = Invoke-Quiet 'gh' @('pr', 'create', '--draft', '--base', $mainBranch, '--head', $branch, '--title', "relay autopilot: $branch", '--body-file', $bodyFile)
+        } else {
+            $r = Invoke-Quiet 'gh' @('pr', 'edit', $branch, '--body-file', $bodyFile)
+        }
+        if ($r.code -ne 0) { Write-Host "Could not update the pull request ($($r.output)). Open it: $link" }
+    } finally { Remove-Item -Force $bodyFile -ErrorAction SilentlyContinue }
+}
+
+function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRun) {
+    $specs = @($target -split '[,\s]+' | Where-Object { $_ })
+    if ($specs.Count -eq 0) { throw "Name at least one spec, e.g.: relay autopilot 004,007" }
+    $branch = [string]$autopilot.branch
+    if ($branchArg) { $branch = $branchArg }
+    if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) {
+        throw "Autopilot runs never on $mainBranch. Choose another -Branch, e.g. autopilot."
+    }
+    foreach ($spec in $specs) {
+        $file = Get-SpecFile $spec
+        if (-not (Select-String -Path $file.FullName -Pattern '\*\*Status:\*\*\s*(approved|in progress)' -Quiet)) {
+            throw "Spec $($file.Name) is not approved. Set '**Status:** approved' and commit it."
+        }
+        if (-not (Invoke-RelayCheck $spec $true)) { throw "Spec $spec has problems (see above). Fix them first." }
+    }
+    if ($dryRun) {
+        Write-Host ""
+        Write-Host "Autopilot dry run on branch $branch (tasks as on $mainBranch):"
+        foreach ($spec in $specs) {
+            $file = Get-SpecFile $spec
+            foreach ($m in @(Select-String -Path $file.FullName -Encoding UTF8 -Pattern '^### \[ \] Task (\d+)\s+\S\s+(.+)$')) {
+                Write-Host "  $spec task $($m.Matches[0].Groups[1].Value): $($m.Matches[0].Groups[2].Value.Trim())"
+            }
+        }
+        Write-Host "Per task: build, checks, review, up to $($autopilot.maxRounds) feedback round(s), commit to $branch. Nothing was started."
+        return
+    }
+
+    $script:unattended = $true
+    $intDir = Initialize-Integration $branch
+    foreach ($spec in $specs) {
+        $specRel = "docs/specs/$((Get-SpecFile $spec).Name)"
+        while ($true) {
+            $path = Join-Path $intDir $specRel
+            if (-not (Test-Path $path)) { throw "$specRel is missing on $branch. Merge $mainBranch into it first." }
+            $next = Select-String -Path $path -Encoding UTF8 -Pattern '^### \[ \] Task (\d+)' | Select-Object -First 1
+            if (-not $next) { Write-Host "Spec ${spec}: all tasks done on $branch."; break }
+            Invoke-AutopilotTask $spec ([int]$next.Matches[0].Groups[1].Value) $intDir $branch
+        }
+        Update-AutopilotPr $branch $intDir
+    }
+    Write-Host "Autopilot done. Review the pull request $branch -> $mainBranch before merging."
+}
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 
@@ -1036,4 +1313,5 @@ switch ($Command) {
     'retro'    { Invoke-RelayRetro }
     'log'      { Invoke-RelayLog $Last }
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
+    'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) }
 }

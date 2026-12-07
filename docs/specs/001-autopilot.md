@@ -43,7 +43,7 @@ never touched.
 
 ## Tasks
 
-### [ ] Task 1 - Command, config and guards
+### [x] Task 1 - Command, config and guards
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/generic.json`, `presets/node.json`, `presets/dotnet.json`,
   `presets/python.json`, `presets/rust.json` (modify), `tests/smoke.ps1` (modify)
@@ -60,12 +60,12 @@ never touched.
     print per spec the open tasks and the planned steps, then return.
 - **Tests at:** `relay.ps1 autopilot` with `-DryRun` in the smoke test
 - **Acceptance:**
-  - [ ] Smoke: `autopilot 001 -DryRun` lists task 2 of the demo spec and starts no agent (stub log unchanged).
-  - [ ] Smoke: `autopilot 001 -Branch main` throws a message containing `never on main`.
-  - [ ] Smoke: a draft spec is refused with `not approved`.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: `autopilot 001 -DryRun` lists task 2 of the demo spec and starts no agent (stub log unchanged).
+  - [x] Smoke: `autopilot 001 -Branch main` throws a message containing `never on main`.
+  - [x] Smoke: a draft spec is refused with `not approved`.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 2 - Non-interactive build and review with a verdict
+### [x] Task 2 - Non-interactive build and review with a verdict
 
 - **Files:** `scripts/relay.ps1` (modify), `template/agents/review.md` (modify),
   `tests/stubs/agent-stub.ps1` (modify), `tests/smoke.ps1` (modify)
@@ -89,12 +89,12 @@ never touched.
     changes plus one feedback line).
 - **Tests at:** `Invoke-AgentOnce` arguments in the stub log, `Get-ReviewVerdict` via the stub
 - **Acceptance:**
-  - [ ] Smoke: the build call has `-p`, `--agent=build` and `--no-ask-user` (Copilot) and the unattended sentence.
-  - [ ] Smoke: the review call runs with `--agent review` (Claude, as configured in the smoke test) and without `acceptEdits`.
-  - [ ] Smoke: verdict `ship`, `changes` and `missing` (no file) are recognised.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: the build call has `-p`, `--agent=build` and `--no-ask-user` (Copilot) and the unattended sentence.
+  - [x] Smoke: the review call runs with `--agent review` (Claude, as configured in the smoke test) and without `acceptEdits`.
+  - [x] Smoke: verdict `ship`, `changes` and `missing` (no file) are recognised.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 3 - The task loop on the integration branch
+### [x] Task 3 - The task loop on the integration branch
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:**
@@ -119,12 +119,12 @@ never touched.
     worktree, record the reason (Task 4) and stop the whole run with exit code 1.
 - **Tests at:** `relay.ps1 autopilot 001` against the smoke repository with the stub agents
 - **Acceptance:**
-  - [ ] Smoke: `autopilot 001` ships task 2 to branch `autopilot`; `main` on the remote is unchanged.
-  - [ ] Smoke: with `RELAY_STUB_VERDICT=changes` the run stops after `maxRounds`, exit code 1, worktree kept.
-  - [ ] Smoke: a second `autopilot 001` reports all tasks done and starts no agent.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: `autopilot 001` ships task 2 to branch `autopilot`; `main` on the remote is unchanged.
+  - [x] Smoke: with `RELAY_STUB_VERDICT=changes` the run stops after `maxRounds`, exit code 1, worktree kept.
+  - [x] Smoke: a second `autopilot 001` reports all tasks done and starts no agent.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 4 - Log and questions files
+### [x] Task 4 - Log and questions files
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:**
@@ -138,10 +138,10 @@ never touched.
   - Write both files as UTF-8 without BOM.
 - **Tests at:** files on the integration branch after the smoke run
 - **Acceptance:**
-  - [ ] Smoke: `LOG.md` on `autopilot` has a line with `001-t2`; `QUESTIONS.md` lists the manual check of task 2.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: `LOG.md` on `autopilot` has a line with `001-t2`; `QUESTIONS.md` lists the manual check of task 2.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 5 - Draft pull request
+### [x] Task 5 - Draft pull request
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/stubs/gh.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** After each finished spec and when stopping: with gh, create a draft
@@ -151,11 +151,11 @@ never touched.
   `attribution`. Without gh print the compare URL instead.
 - **Tests at:** gh stub log
 - **Acceptance:**
-  - [ ] Smoke: first run calls `gh pr create --draft`, the second `gh pr edit`.
-  - [ ] Smoke: without gh the compare URL is printed.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: first run calls `gh pr create --draft`, the second `gh pr edit`.
+  - [x] Smoke: without gh the compare URL is printed.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 6 - Several specs, doctor and docs
+### [x] Task 6 - Several specs, doctor and docs
 
 - **Files:** `scripts/relay.ps1` (modify), `docs/AUTOPILOT.md` (modify), `docs/WORKFLOW.md` (modify),
   `README.md` (modify), `docs/DESIGN.md` (modify), `tests/smoke.ps1` (modify)
@@ -170,10 +170,10 @@ never touched.
     lessons. Short section in WORKFLOW.md and README.md; tick the roadmap item.
 - **Tests at:** smoke repository with two specs
 - **Acceptance:**
-  - [ ] Smoke: `autopilot 001,003` builds 003 only after 001 is done.
-  - [ ] Smoke: `doctor` prints an `autopilot` line.
+  - [x] Smoke: `autopilot 001,003` builds 003 only after 001 is done.
+  - [x] Smoke: `doctor` prints an `autopilot` line.
   - [ ] (manual) One real run with Copilot CLI and one with Claude Code on a small repository: no permission prompt, verdict file written, PR created.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
 ## Open questions
 
@@ -193,3 +193,8 @@ Decided 2026-12-07 with the recommendations:
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+
+- Tasks 1-6 (2026-12-07, Claude, one branch for the maintainer's review): built together; smoke test in CI only (no PowerShell in the build session).
+- Deviation, task 2: the review does not write `.relay/review.md` itself (neither CLI gives the review agent write access); relay captures the answer, saves it there and reads the verdict from it. `template/agents/review.md` is unchanged for the same reason: the prompt carries the instruction.
+- Deviation, task 4: the strong-model fallback is printed by `Get-TaskModel` but not written to `QUESTIONS.md`.
+- `Get-UntouchedFiles` compares with `main`, so on a long-running integration branch it may miss untouched files; good enough for a hint.

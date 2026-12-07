@@ -38,5 +38,11 @@
   },
   "logging": {
     "enabled": false
+  },
+  "autopilot": {
+    "branch": "autopilot",
+    "maxRounds": 2,
+    "logDir": "docs/autopilot",
+    "maxTurns": 200
   }
 }
