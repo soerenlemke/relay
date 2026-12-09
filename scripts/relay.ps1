@@ -20,18 +20,23 @@
 #   .\scripts\relay.ps1 check 001                          check a spec before building
 #   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
 #   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
+#   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
     [Parameter(Position = 1)]
     [string]$Target = '',
+
+    # Second word of commands with a sub-command, e.g. 'queue add 004,007'.
+    [Parameter(Position = 2)]
+    [string]$Second = '',
 
     [int]$Task = 0,
     [switch]$Continue,
@@ -1501,6 +1506,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     }
     $branch = [string]$autopilot.branch
     if ($branchArg) { $branch = $branchArg }
+    Assert-BranchName $branch
     if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) {
         throw "Autopilot runs never on $mainBranch. Choose another -Branch, e.g. autopilot."
     }
@@ -1560,6 +1566,174 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
             try { Push-Integration $intDir $branch } catch { Write-Warning "Could not push $branch after the error: $_" }
         }
         Remove-Item -Force $lockPath -ErrorAction SilentlyContinue
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Queue: autopilot jobs that a timer works off one by one (server mode)
+# ---------------------------------------------------------------------------
+
+# Branch names come from the command line, the queue and later the board; a
+# name like '--force' would reach git as an option. Only plain names pass.
+function Assert-BranchName([string]$branch) {
+    if ($branch -notmatch '^[A-Za-z0-9._/-]+$' -or $branch -match '\.\.' -or $branch -match '^[-/.]' -or
+        $branch -match '/$' -or $branch -match '\.lock$' -or $branch -match '//') {
+        throw "Not a usable branch name: '$branch'. Use letters, digits and . _ / - (not at the start)."
+    }
+}
+
+# .relay/queue.json: { "jobs": [ { id, specs, branch, added, state, ... } ] }
+# States: waiting, running, done, stopped, gate. Jobs are kept in the order
+# they were added; finished jobs stay as a record.
+function Get-QueuePath { return Join-Path $root '.relay/queue.json' }
+
+function Read-RelayQueue {
+    $path = Get-QueuePath
+    if (-not (Test-Path $path)) { return @() }
+    $text = [System.IO.File]::ReadAllText($path)
+    if (-not $text.Trim()) { return @() }
+    $data = $text | ConvertFrom-Json
+    return @($data.jobs | Where-Object { $_ })
+}
+
+# Writes the whole queue through a temporary file, so a reader never sees half a file.
+function Save-RelayQueue($jobs) {
+    $path = Get-QueuePath
+    $dir = Split-Path $path -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = ConvertTo-Json -InputObject ([pscustomobject]@{ jobs = @($jobs) }) -Depth 6
+    $tmpFile = "$path.tmp"
+    [System.IO.File]::WriteAllText($tmpFile, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force $tmpFile $path
+}
+
+function Set-JobField($job, [string]$name, $value) {
+    $job | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
+}
+
+# Re-reads the queue, changes one job and writes it back, so jobs added while
+# a run was busy are kept.
+function Update-QueueJob([string]$id, [hashtable]$fields) {
+    $jobs = @(Read-RelayQueue)
+    foreach ($job in $jobs) {
+        if ([string]$job.id -ne $id) { continue }
+        foreach ($key in $fields.Keys) { Set-JobField $job $key $fields[$key] }
+    }
+    Save-RelayQueue $jobs
+}
+
+# PowerShell 7 turns ISO dates from JSON into DateTime; show both the same way.
+function Format-RelayTime($value) {
+    if ($value -is [datetime]) { return $value.ToString('yyyy-MM-dd HH:mm') }
+    $parsed = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$value, [ref]$parsed)) { return $parsed.ToString('yyyy-MM-dd HH:mm') }
+    return [string]$value
+}
+
+function Show-RelayQueue {
+    $jobs = @(Read-RelayQueue)
+    if ($jobs.Count -eq 0) { Write-Host "The queue is empty. Add a job: relay queue add 004,007 -Branch mvp"; return }
+    Write-Host ""
+    foreach ($job in $jobs) {
+        $line = "  {0,-4} {1,-8} {2,-20} {3,-16} added {4}" -f $job.id, $job.state, $job.branch, (@($job.specs) -join ','), (Format-RelayTime $job.added)
+        if ($job.reason) { $line += " - $($job.reason)" }
+        Write-Host $line
+    }
+}
+
+function Add-RelayQueueJob([string]$specsArg, [string]$branchArg) {
+    $specs = @($specsArg -split '[,\s]+' | Where-Object { $_ })
+    if ($specs.Count -eq 0) { throw "Name at least one spec, e.g.: relay queue add 004,007 -Branch mvp" }
+    foreach ($spec in $specs) {
+        if ($spec -notmatch '^\d+$') { throw "Not a spec number: $spec" }
+        Get-SpecFile $spec | Out-Null
+    }
+    $branch = [string]$autopilot.branch
+    if ($branchArg) { $branch = $branchArg }
+    Assert-BranchName $branch
+    if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) { throw "Autopilot runs never on $mainBranch. Choose another -Branch." }
+    $jobs = @(Read-RelayQueue)
+    # Ids never repeat, also after removing the newest job: the next id is
+    # kept in .relay/queue-next-id (issues and the board refer to job ids).
+    $next = 1
+    foreach ($job in $jobs) { if ([int]$job.id -ge $next) { $next = [int]$job.id + 1 } }
+    $idFile = Join-Path $root '.relay/queue-next-id'
+    if (Test-Path $idFile) {
+        $stored = 0
+        if ([int]::TryParse(([System.IO.File]::ReadAllText($idFile)).Trim(), [ref]$stored) -and $stored -gt $next) { $next = $stored }
+    }
+    $job = [pscustomobject][ordered]@{ id = [string]$next; specs = @($specs); branch = $branch; added = (Get-Date).ToString('o'); state = 'waiting' }
+    Save-RelayQueue (@($jobs) + $job)
+    [System.IO.File]::WriteAllText($idFile, [string]($next + 1), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Queued job $($job.id): specs $($specs -join ',') on $branch."
+}
+
+function Remove-RelayQueueJob([string]$id) {
+    $jobs = @(Read-RelayQueue)
+    $job = $jobs | Where-Object { [string]$_.id -eq $id } | Select-Object -First 1
+    if (-not $job) { throw "No job $id in the queue." }
+    if ($job.state -ne 'waiting') { throw "Job $id is $($job.state); only waiting jobs can be removed." }
+    Save-RelayQueue @($jobs | Where-Object { [string]$_.id -ne $id })
+    Write-Host "Removed job $id."
+}
+
+# True when any autopilot run on this repository holds its lock.
+function Get-ActiveAutopilotLocks {
+    $active = @()
+    foreach ($file in @(Get-ChildItem (Join-Path $root '.relay') -Filter 'autopilot-*.lock' -ErrorAction SilentlyContinue)) {
+        $lock = Read-AutopilotLock $file.FullName
+        if (Test-AutopilotLockActive $lock) { $active += $lock }
+    }
+    return $active
+}
+
+# Runs at most one job: the oldest that is not finished. A timer calls this
+# every few minutes. Returns the exit code of the run (0 when nothing ran).
+function Invoke-RelayQueueRun {
+    $active = @(Get-ActiveAutopilotLocks)
+    if ($active.Count -gt 0) {
+        Write-Host "An autopilot run is active on $($active[0].branch) since $(Format-RelayTime $active[0].started); nothing started."
+        return 0
+    }
+    $jobs = @(Read-RelayQueue)
+    $job = $jobs | Where-Object { @('waiting', 'running') -contains [string]$_.state } | Select-Object -First 1
+    if (-not $job) { Write-Host "No waiting job in the queue."; return 0 }
+    if ($job.state -eq 'running') {
+        # The job's process may still be busy before it takes the branch lock
+        # (spec checks); same rule as for locks: alive on this host = active.
+        if (Test-AutopilotLockActive ([pscustomobject]@{ pid = $job.pid; host = $job.host; started = $job.started })) {
+            Write-Host "Job $($job.id) is running (pid $($job.pid)); nothing started."
+            return 0
+        }
+        Write-Host "Job $($job.id) was running, but its process is gone; running it again."
+    }
+
+    $id = [string]$job.id
+    Update-QueueJob $id @{ state = 'running'; started = (Get-Date).ToString('o'); reason = ''; pid = $PID; host = [Environment]::MachineName }
+    Write-Host "Queue: job $id, specs $(@($job.specs) -join ',') on $($job.branch)."
+    $state = 'done'; $reason = ''; $code = 0
+    try {
+        # Out-Host: whatever the run writes must not become the return value.
+        Invoke-RelayAutopilot (@($job.specs) -join ',') ([string]$job.branch) $false $false | Out-Host
+    } catch {
+        $state = 'stopped'; $reason = $_.Exception.Message; $code = 1
+        # Lost the race for the branch lock: the job did not run, so it waits.
+        if ($reason -like 'Another autopilot run is active*') { $state = 'waiting'; $code = 0 }
+        Write-Host $reason
+    }
+    Update-QueueJob $id @{ state = $state; ended = (Get-Date).ToString('o'); reason = $reason }
+    Write-Host "Queue: job $id is $state."
+    return $code
+}
+
+function Invoke-RelayQueue([string]$sub, [string]$value, [string]$branchArg) {
+    switch ($sub) {
+        ''       { Show-RelayQueue; return 0 }
+        'list'   { Show-RelayQueue; return 0 }
+        'add'    { Add-RelayQueueJob $value $branchArg; return 0 }
+        'remove' { Remove-RelayQueueJob $value; return 0 }
+        'run'    { return (Invoke-RelayQueueRun) }
+        default  { throw "Unknown queue command '$sub'. Use: relay queue [list | add <specs> -Branch <b> | run | remove <id>]" }
     }
 }
 
@@ -1770,4 +1944,8 @@ switch ($Command) {
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
     'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
     'dashboard' { Invoke-RelayDashboard $Branch $Out }
+    'queue'    {
+        $code = Invoke-RelayQueue $Target $Second $Branch
+        if ($code) { exit $code }
+    }
 }

@@ -546,6 +546,80 @@ try {
     Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
+    # --- queue ----------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# queue'
+    # One-task specs; the stub build writes task1.txt, which main already has.
+    function New-OneTaskSpec([string]$number, [string]$title) {
+        $text = "# $number - $title`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - $title step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+        [System.IO.File]::WriteAllText((Join-Path $repo "docs/specs/$number-$($title.ToLower()).md"), $text, $utf8)
+    }
+    New-OneTaskSpec '013' 'Qa'; New-OneTaskSpec '014' 'Qb'; New-OneTaskSpec '015' 'Qc'; New-OneTaskSpec '016' 'Qd'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'queue specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $queueFile = Join-Path $repo '.relay/queue.json'
+    function Get-QueueJobs { return @((Read-Text $queueFile | ConvertFrom-Json).jobs) }
+    & $relay queue add '013' -Branch 'q-a' | Out-Null
+    & $relay queue add '014' -Branch 'q-b' | Out-Null
+    $out = (& $relay queue 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match '1\s+waiting\s+q-a\s+013' -and $out -match '2\s+waiting\s+q-b\s+014') "queue lists two waiting jobs ($out)"
+    $msg = Get-ThrownMessage { & $relay queue add '013' -Branch 'main' }
+    Check ($msg -like '*never on main*') "queue add refuses main ($msg)"
+    $msg = Get-ThrownMessage { & $relay queue add '013' -Branch '--force' }
+    Check ($msg -like '*Not a usable branch name*') "queue add refuses a branch that looks like an option ($msg)"
+    $msg = Get-ThrownMessage { & $relay autopilot '013' -Branch 'a..b' }
+    Check ($msg -like '*Not a usable branch name*') "autopilot refuses an unusable branch name ($msg)"
+    # While a run holds a lock, queue run starts nothing.
+    $qLock = Join-Path $repo '.relay/autopilot-q-a.lock'
+    [System.IO.File]::WriteAllText($qLock, ('{"pid":' + $PID + ',"branch":"q-a","started":"2026-12-09T06:00:00+01:00","host":"' + [Environment]::MachineName + '"}'), $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'active on q-a' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "queue run does nothing while a lock is held ($out)"
+    Check ((Get-QueueJobs)[0].state -eq 'waiting') 'queue: job 1 still waiting while the lock is held'
+    Remove-Item $qLock
+    # A job marked running by a live process (before it takes the lock) is left alone.
+    $q = Read-Text $queueFile | ConvertFrom-Json
+    $q.jobs[0].state = 'running'
+    $q.jobs[0] | Add-Member -NotePropertyName pid -NotePropertyValue $PID -Force
+    $q.jobs[0] | Add-Member -NotePropertyName host -NotePropertyValue ([Environment]::MachineName) -Force
+    [System.IO.File]::WriteAllText($queueFile, ($q | ConvertTo-Json -Depth 6), $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Job 1 is running' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "queue run leaves a job with a live process alone ($out)"
+    # Its process gone: the job runs again on the next call.
+    $q.jobs[0].pid = 2147483000
+    [System.IO.File]::WriteAllText($queueFile, ($q | ConvertTo-Json -Depth 6), $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'process is gone; running it again') "queue run restarts a job whose process is gone ($out)"
+    $jobs = Get-QueueJobs
+    Check ($jobs[0].state -eq 'done' -and $jobs[1].state -eq 'waiting') "queue run: first job done, second waiting ($($jobs[0].state), $($jobs[1].state))"
+    & $relay queue run | Out-Null
+    $jobs = Get-QueueJobs
+    Check ($jobs[1].state -eq 'done') "queue run: second job done on the next call ($($jobs[1].state))"
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git log --format=%s origin/q-a) -join "`n") -match 'Qa step \(spec 013, task 1\)' -and ((Invoke-Git log --format=%s origin/q-b) -join "`n") -match 'Qb step \(spec 014, task 1\)') 'queue: both jobs pushed their branch'
+    # A job that stops ends as stopped; the next job still runs on the next call.
+    & $relay queue add '015' -Branch 'q-c' | Out-Null
+    & $relay queue add '016' -Branch 'q-d' | Out-Null
+    $env:RELAY_STUB_CHANGES_SPEC = '015'
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $psExe -NoProfile -File $relay queue run 2>&1 | Out-Null; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $oldEap }
+    $env:RELAY_STUB_CHANGES_SPEC = ''
+    $jobs = Get-QueueJobs
+    Check ($jobs[2].state -eq 'stopped' -and $jobs[2].reason -match 'stopped at task 1 of spec 015' -and $code -eq 1) "queue: a stopped job ends as stopped with its reason ($($jobs[2].state), $code)"
+    & $relay queue run | Out-Null
+    Check ((Get-QueueJobs)[3].state -eq 'done') 'queue: the next job runs after a stopped one'
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'No waiting job') "queue run without waiting jobs ($out)"
+    & $relay queue add '013' -Branch 'q-e' | Out-Null
+    & $relay queue remove '5' | Out-Null
+    Check (@(Get-QueueJobs | Where-Object { $_.id -eq '5' }).Count -eq 0) 'queue remove drops a waiting job'
+    $out = (& $relay queue add '013' -Branch 'q-e' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Queued job 6') "queue ids do not repeat after a remove ($out)"
+    & $relay queue remove '6' | Out-Null
+    $msg = Get-ThrownMessage { & $relay queue remove '1' }
+    Check ($msg -like '*only waiting jobs*') "queue remove refuses a finished job ($msg)"
+
     # --- dashboard ----------------------------------------------------------------
     Write-Host ''
     Write-Host '# dashboard'

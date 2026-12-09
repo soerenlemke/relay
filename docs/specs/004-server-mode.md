@@ -35,7 +35,7 @@ dashboard shows.
 
 ## Tasks
 
-### [ ] Task 1 - Run queue and `relay queue`
+### [x] Task 1 - Run queue and `relay queue`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `.relay/queue.json` holds jobs `{ id, specs, branch, added, state }`
@@ -48,11 +48,11 @@ dashboard shows.
 - **Tests at:** `relay queue` commands in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] Two added jobs run in order over two `queue run` calls; the second call
+  - [x] Two added jobs run in order over two `queue run` calls; the second call
         does nothing while the lock of the first is held
-  - [ ] A job that stops on a task ends in state `stopped`, the next job still
+  - [x] A job that stops on a task ends in state `stopped`, the next job still
         runs on the next call
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 2 - Gates for risky changes
 
@@ -240,3 +240,4 @@ dashboard shows.
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+- Task 1: `.relay/queue.json` with `queue`, `queue add`, `queue run`, `queue remove`; a running job records pid and host so a second `queue run` leaves it alone, ids never repeat (`.relay/queue-next-id`), branch names are checked (`Assert-BranchName`, also for `autopilot -Branch`) because a name like `--force` would reach git as an option. The new positional parameter is called `$Second` (`$Value` collided with a script variable).
