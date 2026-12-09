@@ -1,0 +1,48 @@
+# relay board as a service (spec 005, task 10). The queue runner stays the
+# systemd timer from server/README.md; both share the folder with the
+# repository (RELAY_WORK_DIR, repository at <RELAY_WORK_DIR>/repo).
+#
+#   cp server/.env.example server/.env   # then edit it
+#   COMPOSE_PROFILES=board docker compose -f server/compose.yaml up -d
+#
+# Without the profile the board does not start and no port is open.
+# See docs/BOARD.md for logins (password or a proxy such as oauth2-proxy).
+
+services:
+  board:
+    profiles: [board]
+    build:
+      context: ../board
+    image: relay-board
+    restart: unless-stopped
+    # Reachable only on RELAY_BOARD_BIND (default 127.0.0.1, so nothing is
+    # open to the network by accident); a company sets its internal address.
+    ports:
+      - "${RELAY_BOARD_BIND:-127.0.0.1}:${RELAY_BOARD_PORT:-8080}:8080"
+    volumes:
+      - "${RELAY_WORK_DIR:-/srv/relay}:/work"
+    # Settings from server/.env (RELAY_BOARD_*), secrets (GH_TOKEN for git
+    # fetch, RELAY_BOARD_SECRET) from a file of the board's own, never the
+    # runner's relay.env: the board faces the network and needs no agent API
+    # keys. Both optional here: without RELAY_BOARD_AUTH the board refuses to
+    # start. "required: false" needs Docker Compose 2.24 or newer.
+    env_file:
+      - path: .env
+        required: false
+      - path: "${RELAY_BOARD_ENV_FILE:-/etc/relay/board.env}"
+        required: false
+    environment:
+      # Inside the container: all addresses, port 8080 (the host side is the
+      # ports mapping above), the repository in the shared folder.
+      RELAY_BOARD_BIND: 0.0.0.0
+      RELAY_BOARD_PORT: "8080"
+      RELAY_REPO: /work/repo
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
