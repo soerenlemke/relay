@@ -40,7 +40,13 @@ Keep the heading format `### [ ] Task N - Title`: the relay scripts rely on it. 
 
 ## Open questions
 
-- <Anything the research could not settle. Resolve before approving.>
+<!-- Anything the research could not settle, one bullet each, with the
+answer research would choose. Whoever approves the spec decides them and adds
+a first bullet like "- **Decided (date):** all with their recommendation" or
+names the exceptions. In an approved spec, a question without a decision is
+built with its recommendation. -->
+
+- **<Question?>** Recommendation: <answer and one reason>.
 
 ## Implementation notes
 

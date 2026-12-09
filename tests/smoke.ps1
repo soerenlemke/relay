@@ -331,6 +331,12 @@ try {
     Check ($msg -like '*has problems*') "autopilot refuses a spec without a required section ($msg)"
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
     Remove-Item $qSpec
+    # The template's example question is a placeholder, not an open question.
+    $tplCopy = Join-Path $repo 'docs/specs/011-template.md'
+    Copy-Item (Join-Path $repo 'docs/specs/_TEMPLATE.md') $tplCopy
+    $out = (& $relay check 011 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question' -and $out -match 'template text or <placeholder>') "check: template question counts as a placeholder ($out)"
+    Remove-Item $tplCopy
     $msg = Get-ThrownMessage { & $relay run 002 }
     Check ($msg -like '*has problems*') 'run refuses a broken spec'
     Remove-Item $badSpec

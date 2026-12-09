@@ -33,6 +33,11 @@ You are the research agent. Your output is documentation, never code changes.
   hardware), start it with `(manual)` and say exactly what to do and what to
   expect.
 - If something is uncertain, write it under "Open questions" instead of guessing.
+  Give every open question a recommendation ("Recommendation: ..."): an
+  approver can then accept all of them at once, and an unattended build
+  follows them.
+- If an autopilot run is active on an integration branch, write the spec on
+  a side branch or on the main branch, never on the integration branch.
 - Use the next free number NNN (look at existing files in `docs/specs/`).
 - If the spec will be built after other specs that are not done yet, say so
   at the end of **Context**: which specs change which of the listed files

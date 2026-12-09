@@ -148,7 +148,7 @@ gets one section per finished spec that a human can test from.
         same sections
   - [ ] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 5 - Templates: decisions, offline tests, network scripts
+### [x] Task 5 - Templates: decisions, offline tests, network scripts
 
 - **Files:** `template/docs/specs/_TEMPLATE.md` (modify),
   `template/agents/build.md` (modify), `template/agents/research.md` (modify),
@@ -215,3 +215,4 @@ gets one section per finished spec that a human can test from.
 - Task 2: `Initialize-Integration` no longer pushes; the first push comes with the first finished spec (or task), so a run without changes starts no CI. A `finally` pushes unpushed commits after an unexpected error. The push count is checked through the reflog of the bare origin (`core.logAllRefUpdates`), which works on Windows without hooks. The agent stub got `RELAY_STUB_CHANGES_SPEC` for a stop in the second spec of a run.
 - Task 3: only top-level bullets count as questions now (sub-bullets used to count too). A first bullet that is decided and mentions a recommendation settles the whole section. An empty marker list in the config keeps the default, because it would match every line.
 - Task 4: `PULL_REQUEST.md` is written on every run, not only without `gh`: it is the same text, it costs no extra push (it goes into the spec's push; in push mode `task` into the task's push), and the branch then carries its own summary. The summary (log and questions) is a marked block too, so human text around it survives; a body from an older relay without markers is replaced once. The `gh` stub keeps the last `--body-file` next to its log and serves `pr view` from `RELAY_STUB_PR_BODY`.
+- Task 5: the first acceptance item could not hold as written: a copy of the template already failed `relay check` before this spec (task 2 of the template has no acceptance boxes). The smoke test now checks that the template's example question counts as a placeholder, not as an open question.
