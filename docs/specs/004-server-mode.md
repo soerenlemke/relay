@@ -15,8 +15,9 @@ dashboard shows.
 
 ## Out of scope
 
-- A web application with logins. The dashboard (spec 003) stays a static page
-  behind the web server's password.
+- A web application with its own user accounts. Logins come from a proxy in
+  front of the dashboard (basic auth, or the company's single sign-on through
+  a proxy such as oauth2-proxy), never from relay itself.
 - Running tasks in parallel, or several machines working on one repository.
 - Merging into `main`: always a person.
 - Auto-approving a gate after a timeout: gates never open by themselves.
@@ -156,7 +157,43 @@ dashboard shows.
   - [ ] (manual) On a fresh server: the image builds, a queued job runs, the
         dashboard updates, a gate comment reaches the phone
 
-### [ ] Task 7 - Docs
+### [ ] Task 7 - Dashboard as an optional service with a configurable port
+
+- **Files:** `server/compose.yaml` (create), `server/dashboard/Caddyfile`
+  (create), `server/.env.example` (create), `server/README.md` (modify),
+  `tests/smoke.ps1` (modify, only to check that the files exist and parse)
+- **Do:** A Docker Compose file for running relay as an internal service (for
+  example in a company): service `relay` (the queue runner from Task 6) writes
+  the page with `relay dashboard` into a shared volume after every
+  `queue run`; service `dashboard` (a small static web server, Caddy) serves
+  that volume and only reads it. Everything from variables in `.env`:
+  `RELAY_DASHBOARD_BIND` (default `127.0.0.1`, so nothing is reachable from the
+  network by accident; a company sets its internal address on purpose),
+  `RELAY_DASHBOARD_PORT` (default `8080`), `ports:
+  "${RELAY_DASHBOARD_BIND}:${RELAY_DASHBOARD_PORT}:8080"`. Switched off by
+  leaving the service out with a Compose profile: the `dashboard` service
+  has `profiles: [dashboard]` and starts only with
+  `COMPOSE_PROFILES=dashboard`. Login: `RELAY_DASHBOARD_USER` and
+  `RELAY_DASHBOARD_PASSWORD_HASH` turn on basic auth in the Caddyfile; without
+  them the service refuses to start unless `RELAY_DASHBOARD_AUTH=proxy` says
+  that a proxy in front does the login (single sign-on, e.g. oauth2-proxy), in
+  which case it listens on the internal Docker network only. HTTPS comes from
+  the company's reverse proxy or a Caddy site with a certificate; the README
+  shows both. Security headers as in a public site (no framing, `nosniff`),
+  `Cache-Control: no-store` for the page.
+- **Tests at:** existence and syntax of the files (`docker compose config` in
+  CI only where Docker is available; otherwise parse the YAML).
+- **Acceptance:**
+  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [ ] (manual) `COMPOSE_PROFILES=dashboard docker compose up -d` without a
+        password hash and without `RELAY_DASHBOARD_AUTH=proxy` fails with a
+        clear message
+  - [ ] (manual) With user and hash set, `curl -I http://127.0.0.1:8080` gives
+        401 and with the password 200; `ss -ltn` shows the port only on the
+        bind address
+  - [ ] (manual) Without the profile, no dashboard port is open
+
+### [ ] Task 8 - Docs
 
 - **Files:** `docs/AUTOPILOT.md` (modify), `docs/WORKFLOW.md` (modify),
   `README.md` (modify)
@@ -186,6 +223,10 @@ dashboard shows.
 - **Copilot on GitHub Enterprise:** Can a server run Copilot CLI with a machine
   token, and which licence does that need? Recommendation: research before
   Task 6; until then the server mode is documented for Claude Code.
+- **Dashboard login in a company?** Recommendation: single sign-on through the
+  company's proxy (`RELAY_DASHBOARD_AUTH=proxy`), basic auth for a single
+  person; never open without a login, because the page shows code state,
+  questions and logs.
 - **Security of the server:** The agents run commands from `shellAllow` without
   asking. Recommendation: one container per run with only the repository
   mounted, no Docker socket, outbound network limited to the package registry,
