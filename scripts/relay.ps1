@@ -1276,6 +1276,7 @@ function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]
     Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree"
     Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec stopped") | Out-Null
+    Save-AutopilotSummary $intDir
     # Whatever the push mode: the tasks finished before the stop reach the remote.
     $script:pendingPush = $true
     Push-Integration $intDir $branch
@@ -1370,10 +1371,86 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     Invoke-GitChecked @('-C', $worktree, 'rebase', '-q', $branch) | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'merge', '-q', '--ff-only', $taskBranch) | Out-Null
     $script:pendingPush = $true
-    if ($autopilot.push -eq 'task') { Push-Integration $intDir $branch }
+    if ($autopilot.push -eq 'task') {
+        # The summary goes into the same push, so a task means one push.
+        Save-AutopilotSummary $intDir
+        Push-Integration $intDir $branch
+    }
     Invoke-GitChecked @('-C', $root, 'worktree', 'remove', '--force', $worktree) | Out-Null
     Invoke-GitChecked @('-C', $root, 'branch', '-q', '-D', $taskBranch) | Out-Null
     Write-Host "[$spec-t$task] shipped to $branch"
+}
+
+# The pull request text of a run: a summary block (log and questions) and one
+# block per finished spec of the run, each between relay markers, so a human
+# can add text around them. Returns an ordered map key -> block.
+function New-AutopilotBlocks([string]$intDir) {
+    $blocks = [ordered]@{}
+    $summary = "Built unattended by relay autopilot; review before merging.`n`n## Done`n`n"
+    $log = Join-Path $intDir (Join-Path $autopilot.logDir 'LOG.md')
+    if (Test-Path $log) { $summary += ((Get-Content $log -Encoding UTF8 | Where-Object { $_ -match '^- ' }) -join "`n") + "`n" }
+    $questions = Join-Path $intDir (Join-Path $autopilot.logDir 'QUESTIONS.md')
+    $questionLines = @()
+    if (Test-Path $questions) { $questionLines = @(Get-Content $questions -Encoding UTF8 | Where-Object { $_ -match '^- ' }) }
+    if ($questionLines.Count -gt 0) { $summary += "`n## Questions`n`n" + (($questionLines | Select-Object -Last 30) -join "`n") + "`n" }
+    $blocks['summary'] = $summary.TrimEnd("`n")
+
+    foreach ($spec in @($script:runSpecs)) {
+        $path = Join-Path $intDir "docs/specs/$((Get-SpecFile $spec).Name)"
+        if (-not (Test-Path $path)) { continue }
+        $lines = @(Get-Content $path -Encoding UTF8)
+        $tasks = @($lines | Where-Object { $_ -match '^### \[(.)\] Task \d+\s+\S\s+(.+)$' })
+        if ($tasks.Count -eq 0 -or @($tasks | Where-Object { $_ -match '^### \[ \]' }).Count -gt 0) { continue }
+        $title = (($lines | Select-Object -First 1) -replace '^#\s*', '').Trim()
+        $text = "## $title`n`nTasks:`n`n"
+        $text += (($tasks | ForEach-Object { $_ -replace '^### \[.\] Task (\d+)\s+\S\s+', '- $1. ' }) -join "`n") + "`n"
+        $manual = @($lines | Where-Object { $_ -match '^\s*- \[[ x]\]\s*\(manual\)\s*\S' } | ForEach-Object { '- ' + ($_ -replace '^\s*- \[[ x]\]\s*\(manual\)\s*', '') })
+        if ($manual.Count -gt 0) { $text += "`nTry it:`n`n" + ($manual -join "`n") + "`n" }
+        $left = @($questionLines | Where-Object { $_ -like "- $spec-t*" })
+        if ($left.Count -gt 0) { $text += "`nLeft for you:`n`n" + ($left -join "`n") + "`n" }
+        $blocks["spec $spec"] = $text.TrimEnd("`n")
+    }
+    return $blocks
+}
+
+function Format-AutopilotBlock([string]$key, [string]$text) {
+    return "<!-- relay:$key -->`n$text`n<!-- /relay:$key -->"
+}
+
+# Puts the blocks into an existing body: a block with the same key is
+# replaced, a new one is appended; everything else in the body stays. A body
+# from an older relay (no markers) is replaced as a whole.
+function Merge-AutopilotBody([string]$existing, $blocks) {
+    $body = ([string]$existing) -replace "`r`n", "`n"
+    if ($body -notmatch '<!-- relay:' -and $body -match '^Built unattended by relay autopilot') { $body = '' }
+    foreach ($key in $blocks.Keys) {
+        $block = Format-AutopilotBlock $key $blocks[$key]
+        $pattern = '(?s)<!-- relay:' + [regex]::Escape($key) + ' -->.*?<!-- /relay:' + [regex]::Escape($key) + ' -->'
+        if ($body -match $pattern) {
+            $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $block }.GetNewClosure()
+            $body = [regex]::Replace($body, $pattern, $evaluator)
+        } elseif ($body.Trim()) { $body = $body.TrimEnd("`n") + "`n`n" + $block }
+        else { $body = $block }
+    }
+    return $body.TrimEnd("`n") + "`n"
+}
+
+# Writes the run's pull request text to <logDir>/PULL_REQUEST.md and commits
+# it on the integration branch, so it is there even without the GitHub CLI.
+function Save-AutopilotSummary([string]$intDir) {
+    $blocks = New-AutopilotBlocks $intDir
+    $folder = Join-Path $intDir $autopilot.logDir
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $file = Join-Path $folder 'PULL_REQUEST.md'
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $existing = ''
+    if (Test-Path $file) { $existing = [System.IO.File]::ReadAllText($file, $enc) }
+    $text = Merge-AutopilotBody $existing $blocks
+    if ($text -eq ($existing -replace "`r`n", "`n")) { return }
+    [System.IO.File]::WriteAllText($file, $text, $enc)
+    Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', 'docs(autopilot): pull request summary') | Out-Null
+    $script:pendingPush = $true
 }
 
 # Creates or updates the draft pull request integration branch -> main.
@@ -1381,26 +1458,27 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
 function Update-AutopilotPr([string]$branch, [string]$intDir) {
     $remote = ((Invoke-Quiet 'git' @('-C', $root, 'remote', 'get-url', 'origin')).output).Trim() -replace '\.git$', ''
     $link = "$remote/compare/$mainBranch...$($branch)?expand=1"
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Host "Open the pull request: $link"; return }
+    $summaryNote = "The summary is in $($autopilot.logDir)/PULL_REQUEST.md on $branch."
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Host "Open the pull request: $link. $summaryNote"; return }
     $count = Invoke-Quiet 'gh' @('pr', 'list', '--head', $branch, '--state', 'open', '--json', 'number', '--jq', 'length')
-    if ($count.code -ne 0) { Write-Host "Open the pull request: $link"; return }
+    if ($count.code -ne 0) { Write-Host "Open the pull request: $link. $summaryNote"; return }
 
-    $body = "Built unattended by relay autopilot; review before merging.`n`n## Done`n`n"
-    $log = Join-Path $intDir (Join-Path $autopilot.logDir 'LOG.md')
-    if (Test-Path $log) { $body += ((Get-Content $log -Encoding UTF8 | Where-Object { $_ -match '^- ' }) -join "`n") + "`n" }
-    $questions = Join-Path $intDir (Join-Path $autopilot.logDir 'QUESTIONS.md')
-    if (Test-Path $questions) {
-        $body += "`n## Questions`n`n" + ((Get-Content $questions -Encoding UTF8 | Where-Object { $_ -match '^- ' } | Select-Object -Last 30) -join "`n") + "`n"
+    $isNew = ([string]$count.output.Trim() -eq '0')
+    $existing = ''
+    if (-not $isNew) {
+        $view = Invoke-Quiet 'gh' @('pr', 'view', $branch, '--json', 'body', '--jq', '.body')
+        if ($view.code -eq 0) { $existing = [string]$view.output }
     }
+    $body = Merge-AutopilotBody $existing (New-AutopilotBlocks $intDir)
     $bodyFile = Join-Path ([System.IO.Path]::GetTempPath()) "relay-autopilot-$([guid]::NewGuid().ToString('N')).md"
     [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding $false))
     try {
-        if ([string]$count.output.Trim() -eq '0') {
+        if ($isNew) {
             $r = Invoke-Quiet 'gh' @('pr', 'create', '--draft', '--base', $mainBranch, '--head', $branch, '--title', "relay autopilot: $branch", '--body-file', $bodyFile)
         } else {
             $r = Invoke-Quiet 'gh' @('pr', 'edit', $branch, '--body-file', $bodyFile)
         }
-        if ($r.code -ne 0) { Write-Host "Could not update the pull request ($($r.output)). Open it: $link" }
+        if ($r.code -ne 0) { Write-Host "Could not update the pull request ($($r.output)). Open it: $link. $summaryNote" }
     } finally { Remove-Item -Force $bodyFile -ErrorAction SilentlyContinue }
 }
 
@@ -1439,6 +1517,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
         return
     }
 
+    $script:runSpecs = $specs
     $lockPath = Enter-AutopilotLock $branch $wait
     try {
         $script:unattended = $true
@@ -1453,11 +1532,13 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
                 Invoke-AutopilotTask $spec ([int]$next.Matches[0].Groups[1].Value) $intDir $branch
             }
             if ($autopilot.push -ne 'end') {
+                Save-AutopilotSummary $intDir
                 Push-Integration $intDir $branch
                 Update-AutopilotPr $branch $intDir
             }
         }
         if ($autopilot.push -eq 'end') {
+            Save-AutopilotSummary $intDir
             Push-Integration $intDir $branch
             Update-AutopilotPr $branch $intDir
         }

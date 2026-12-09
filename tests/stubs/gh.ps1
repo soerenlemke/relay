@@ -15,6 +15,14 @@ if ($joined -like 'pr list*') {
     if ($env:RELAY_STUB_PR_COUNT) { Write-Output $env:RELAY_STUB_PR_COUNT } else { Write-Output '0' }
     exit 0
 }
+# RELAY_STUB_PR_BODY names a file with the body of the open pull request.
+if ($joined -like 'pr view*') {
+    if ($env:RELAY_STUB_PR_BODY -and (Test-Path $env:RELAY_STUB_PR_BODY)) { Write-Output ([System.IO.File]::ReadAllText($env:RELAY_STUB_PR_BODY)) }
+    exit 0
+}
+# The last body sent with --body-file is kept next to the log for the checks.
+$bodyIndex = [array]::IndexOf($cliArgs, '--body-file')
+if ($bodyIndex -ge 0) { Copy-Item $cliArgs[$bodyIndex + 1] ($env:RELAY_STUB_LOG + '.body') -Force }
 if ($joined -like 'pr edit*') {
     Add-Content -Path $env:RELAY_STUB_LOG -Value "gh|pr edit|$joined"
     exit 0

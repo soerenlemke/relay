@@ -461,11 +461,22 @@ try {
     Check ($apQuestions -match '004-t2: listed file not changed: auto2\.txt') 'autopilot: QUESTIONS.md lists an untouched file'
     Check (@($agentLines | Where-Object { $_ -like 'gh|pr create|*--draft*--head autopilot*' }).Count -ge 1) 'autopilot: draft pull request created'
     Check (-not (Test-Path (Join-Path $tmp 'demo-004-t1'))) 'autopilot: task worktree removed after shipping'
+    $prBody = Read-Text ($env:RELAY_STUB_LOG + '.body')
+    Check ($prBody -match '<!-- relay:spec 004 -->' -and $prBody -match '## 004 - Auto' -and $prBody -match '- 2\. Second auto step') "autopilot: PR section for spec 004 with its tasks ($prBody)"
+    Check ($prBody -match '(?s)Try it:\s+- look at it' -and $prBody -match '(?s)Left for you:.*- 004-t2: listed file not changed') 'autopilot: PR section lists manual checks and questions'
+    Check ($prBody -match '<!-- relay:spec 005 -->' -and $prBody -match '## 005 - Next') 'autopilot: PR section for spec 005'
+    $prFile = (Invoke-Git show origin/autopilot:docs/autopilot/PULL_REQUEST.md) -join "`n"
+    Check ($prFile -match '## 004 - Auto' -and $prFile -match '## 005 - Next') 'autopilot: PULL_REQUEST.md on the branch has the spec sections'
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
-    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_PR_COUNT = '1'
+    $humanBody = Join-Path $tmp 'pr-body.md'
+    [System.IO.File]::WriteAllText($humanBody, "Notes from the human.`n`n" + $prBody + "`nMore from the human.`n", $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_PR_COUNT = '1'; $env:RELAY_STUB_PR_BODY = $humanBody
     $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
-    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_PR_COUNT = ''
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_PR_COUNT = ''; $env:RELAY_STUB_PR_BODY = ''
+    $prBody2 = Read-Text ($env:RELAY_STUB_LOG + '.body')
+    Check ($prBody2 -match 'Notes from the human' -and $prBody2 -match 'More from the human') "autopilot: human text in the PR body kept ($prBody2)"
+    Check (([regex]::Matches($prBody2, '<!-- relay:spec 004 -->')).Count -eq 1 -and $prBody2 -match '## 005 - Next') 'autopilot: spec sections replaced, not duplicated'
     $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
     Check (@($agentLines | Where-Object { $_ -like 'copilot|*' -or $_ -like 'claude|*' }).Count -eq 0) 'autopilot: a second run starts no agent'
     Check ($out -match 'all tasks done') 'autopilot: a second run reports all tasks done'
