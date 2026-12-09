@@ -94,7 +94,7 @@ channel always agree.
         `.relay/answers.json`
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 3 - Board server: config, login, roles, security
+### [x] Task 3 - Board server: config, login, roles, security
 
 - **Files:** `board/package.json` (create), `board/tsconfig.json` (create),
   `board/src/server/config.ts` (create), `board/src/server/auth.ts` (create),
@@ -118,14 +118,14 @@ channel always agree.
 - **Tests at:** Hono app with `app.request()` in Vitest.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] Start without `RELAY_BOARD_AUTH`, or `proxy` without a trusted proxy:
+  - [x] Start without `RELAY_BOARD_AUTH`, or `proxy` without a trusted proxy:
         exits with a clear message
-  - [ ] Wrong password: 401 and after 10 tries 429; right password: cookie
+  - [x] Wrong password: 401 and after 10 tries 429; right password: cookie
         with `HttpOnly` and `SameSite=Strict`
-  - [ ] Proxy header from an untrusted address is ignored (401)
-  - [ ] A viewer gets 403 on every `POST`; a `POST` with a foreign `Origin` gets
+  - [x] Proxy header from an untrusted address is ignored (401)
+  - [x] A viewer gets 403 on every `POST`; a `POST` with a foreign `Origin` gets
         403
-  - [ ] `npm test`, `npm run lint`, `npm run typecheck` in `board/` pass
+  - [x] `npm test`, `npm run lint`, `npm run typecheck` in `board/` pass
 
 ### [ ] Task 4 - Live state: polling, file watch, Server-Sent Events
 
@@ -311,3 +311,4 @@ channel always agree.
 <!-- The build agent appends one line per finished task. -->
 - Task 1: `Get-RelayState` (with `Get-SpecDetail`, `ConvertFrom-QuestionLines`) collects everything; `relay state -Json` writes one compressed JSON object to stdout, `relay dashboard` renders from it. Extra fields: `logBranch`, `logDir`, `files` (dashboard.files); `questions` lists all QUESTIONS.md lines with their answers (the board decides what is open); wrapped acceptance items are joined; a damaged file in `.relay/` becomes a note. Fields in `board/STATE.md`.
 - Task 2: `relay answer 004-t2 "text"` (branch: -Branch, else the newest unfinished queue job of the spec, else autopilot.branch) saves the answer and writes it under its question on the branch under the branch lock, or leaves it to the run that holds the lock; `relay spec-approve` sets status and Decided bullet, commits on main as the person, pushes, and undoes the commit when the push fails. Every name (-By or git) is checked in `Get-RelayActor`: one plain line, no quotes or backticks, '<' '>' only as 'Name <mail>'. Values that start with '-' need the colon form (-Decision:-x).
+- Task 3: Hono app with security headers (CSP without inline code), Origin check on every non-GET request (the login too), signed HttpOnly SameSite=Strict session cookie (Secure over HTTPS), failed logins counted before the bcrypt check (10 per address and name in 15 minutes, then 429), proxy header only from `RELAY_BOARD_TRUSTED_PROXY`, role check on every non-GET request. Node 24 runs the server from TypeScript directly (type stripping), so there is no server build. Extra variable `RELAY_BOARD_ORIGIN` (public address for the Origin check). Outside the file list: `board/eslint.config.js`, `board/.gitignore`, `board/package-lock.json`.
