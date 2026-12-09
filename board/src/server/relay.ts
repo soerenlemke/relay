@@ -30,7 +30,14 @@ function run(command: string[], args: string[], cwd: string, timeoutMs: number):
       resolve({ code: 127, stdout: '', stderr: 'RELAY_CMD is empty.' });
       return;
     }
-    const child = spawn(program, [...first, ...args], { cwd, shell: false, windowsHide: true });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(program, [...first, ...args], { cwd, shell: false, windowsHide: true });
+    } catch (error) {
+      // spawn throws at once for some inputs (a NUL byte, a .cmd file on Windows).
+      resolve({ code: 127, stdout: '', stderr: (error as Error).message });
+      return;
+    }
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -38,10 +45,10 @@ function run(command: string[], args: string[], cwd: string, timeoutMs: number):
       timedOut = true;
       child.kill();
     }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       if (stdout.length < MAX_OUTPUT) stdout += chunk.toString('utf8');
     });
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       if (stderr.length < MAX_OUTPUT) stderr += chunk.toString('utf8');
     });
     child.on('error', (error) => {

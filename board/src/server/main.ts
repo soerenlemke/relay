@@ -25,7 +25,7 @@ function start(): void {
   const runner = new RelayRunner({ command: config.relayCmd, cwd: config.repo });
   const state = new StateService({ runner, repo: config.repo, refreshSeconds: config.refreshSeconds });
   state.start();
-  const app = createApp({ config, state });
+  const app = createApp({ config, state, actions: { runner, state, repo: config.repo } });
   serve({ fetch: app.fetch, hostname: config.bind, port: config.port }, (info) => {
     console.log(`relay board on http://${config.bind}:${info.port} (login: ${config.auth}, repository: ${config.repo})`);
   });

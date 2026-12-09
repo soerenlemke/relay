@@ -147,7 +147,7 @@ channel always agree.
   - [x] Never two relay calls at once (counter in the stub)
   - [x] `npm test` in `board/` passes
 
-### [ ] Task 5 - Actions API and audit log
+### [x] Task 5 - Actions API and audit log
 
 - **Files:** `board/src/server/actions.ts` (create), `board/src/server/app.ts`
   (modify), tests
@@ -165,10 +165,10 @@ channel always agree.
 - **Tests at:** actions with a stub `RELAY_CMD` that records its arguments.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] Each action calls the stub with the expected arguments including `-By`
-  - [ ] Invalid input (`../x`, `004;rm`) gets 400 and no call
-  - [ ] Every action, also a failed one, has an audit line
-  - [ ] `npm test` in `board/` passes
+  - [x] Each action calls the stub with the expected arguments including `-By`
+  - [x] Invalid input (`../x`, `004;rm`) gets 400 and no call
+  - [x] Every action, also a failed one, has an audit line
+  - [x] `npm test` in `board/` passes
 
 ### [ ] Task 6 - Page shell and overview
 
@@ -313,3 +313,4 @@ channel always agree.
 - Task 2: `relay answer 004-t2 "text"` (branch: -Branch, else the newest unfinished queue job of the spec, else autopilot.branch) saves the answer and writes it under its question on the branch under the branch lock, or leaves it to the run that holds the lock; `relay spec-approve` sets status and Decided bullet, commits on main as the person, pushes, and undoes the commit when the push fails. Every name (-By or git) is checked in `Get-RelayActor`: one plain line, no quotes or backticks, '<' '>' only as 'Name <mail>'. Values that start with '-' need the colon form (-Decision:-x).
 - Task 3: Hono app with security headers (CSP without inline code), Origin check on every non-GET request (the login too), signed HttpOnly SameSite=Strict session cookie (Secure over HTTPS), failed logins counted before the bcrypt check (10 per address and name in 15 minutes, then 429), proxy header only from `RELAY_BOARD_TRUSTED_PROXY`, role check on every non-GET request. Node 24 runs the server from TypeScript directly (type stripping), so there is no server build. Extra variable `RELAY_BOARD_ORIGIN` (public address for the Origin check). Outside the file list: `board/eslint.config.js`, `board/.gitignore`, `board/package-lock.json`.
 - Task 4: `StateService` runs `state -Json` every RELAY_BOARD_REFRESH seconds, on `refresh()` (a call during a read makes it read once more) and on changes of relay's state files in `.relay/` (allowlist: STOP, queue, gates, approvals, answers, locks; logs are left out) or under `.git/refs/`, debounced 1 s; relay's `generated` field does not count as a change; error notes mask credentials in URLs. SSE sends the newest state per client (no unbounded queue) and a ping every 25 s. Outside the file list: `src/server/relay.ts` (RelayRunner, shared with the actions: short calls one at a time, no shell; the long `queue run` of task 5 runs beside them on purpose, it holds relay's own lock) and `src/server/main.ts` (wiring).
+- Task 5: `POST /api/actions/<name>` with JSON input (queue-add {specs, branch}, gate-approve/question-accept {specTask}, question-answer {specTask, text}, spec-approve {spec, decision}); checked as in the spec plus no control characters, passed as an argument list in the `-Name:value` form (a value starting with '-' stays a value) with `-By:<logged-in person>`; every action, also a refused or failed one, gets a line in `.relay/board/audit.jsonl` (time, person, action, arguments, result); run-now starts `queue run` in the background and is refused (409) while a run holds a lock. Outside the file list: `src/server/main.ts` (wiring) and `src/server/relay.ts` (a spawn that throws at once now ends as exit code 127).

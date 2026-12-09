@@ -19,6 +19,8 @@ import {
 } from './auth.ts';
 import type { Person } from './auth.ts';
 import { registerEvents } from './events.ts';
+import { registerActions } from './actions.ts';
+import type { ActionDeps } from './actions.ts';
 import type { StateService } from './state.ts';
 
 export interface AppDeps {
@@ -27,6 +29,8 @@ export interface AppDeps {
   remoteAddress?: (c: Context) => string | undefined;
   /** The live state (GET /api/state, GET /api/events). */
   state?: StateService;
+  /** The buttons: POST /api/actions/<name>. */
+  actions?: ActionDeps;
   /** Adds the routes of later parts (state, actions, page) after login and checks. */
   extend?: (app: Hono<BoardEnv>) => void;
 }
@@ -211,6 +215,7 @@ export function createApp(deps: AppDeps): Hono<BoardEnv> {
   });
 
   if (deps.state) registerEvents(app, deps.state);
+  if (deps.actions) registerActions(app, deps.actions);
   deps.extend?.(app);
   return app;
 }
