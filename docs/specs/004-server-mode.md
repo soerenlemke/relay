@@ -159,6 +159,10 @@ dashboard shows.
 
 ### [ ] Task 7 - Dashboard as an optional service with a configurable port
 
+> Superseded by spec 005 Task 10 (live board) on 2026-12-09: do not build
+> this task; it stays here for the reasoning about bind address, port, profile
+> and login.
+
 - **Files:** `server/compose.yaml` (create), `server/dashboard/Caddyfile`
   (create), `server/.env.example` (create), `server/README.md` (modify),
   `tests/smoke.ps1` (modify, only to check that the files exist and parse)

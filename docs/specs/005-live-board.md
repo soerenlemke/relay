@@ -1,0 +1,310 @@
+# 005 - relay board: live, clickable, for teams
+
+**Status:** draft
+**Research note:** none yet; decisions from the maintainer on 2026-12-09 (voice): TypeScript, all four action areas in the first version, two roles
+
+## Goal
+
+`relay board` is a small web service that a team uses every day to run relay:
+it shows the state live (runs, queue, specs, gates, questions, results) and
+lets people act on it with a click: open a gate, answer a question or accept
+its recommendation, queue a spec, start a run, pull the emergency brake,
+decide a spec's open questions and approve it, look at each task's diff and
+tick the manual checks. Everyone who is logged in sees everything; only
+maintainers act. It runs next to the relay runner from spec 004, locally, on a
+server or inside a company network, and it holds no logic of its own: every
+action is a relay command, so the board, the command line and the question
+channel always agree.
+
+## Out of scope
+
+- Own user accounts or password reset. Login comes from the company's proxy
+  (single sign-on) or from a short list of users with password hashes.
+- Editing code or specs in the browser beyond deciding open questions and the
+  status line.
+- Merging into `main` from the board: it links to the pull request.
+- Several repositories in one board (one board per repository for now).
+
+## Context
+
+- Stack (maintainer's decision): TypeScript on Node 24, Hono for the server,
+  React with Vite for the page, Server-Sent Events for live updates, Vitest and
+  Playwright (390 and 1366 px) for tests. The code lives in `board/` with its
+  own `package.json`; the rest of relay stays PowerShell.
+- The board calls relay, never git or the agents directly: `relay state
+  -Json` for reading (Task 1), and the commands from spec 004 (`queue add`,
+  `queue run`, `approve`, `stop`) plus `answer` and `spec-approve` (Task 2) for
+  actions. A config value `RELAY_CMD` (default `pwsh -NoProfile -File
+  scripts/relay.ps1`) lets tests use a stub.
+- Builds on spec 004 Tasks 1 to 6 (queue, gates, question channel, budgets and
+  stop, run record, container). Spec 004 Task 7 (static dashboard behind
+  Caddy) is replaced by Task 10 here. The static `relay dashboard` (spec 003)
+  stays for people without Node.
+- Security baseline: the board is never reachable without a login; it binds to
+  `127.0.0.1` unless configured; every action checks the role, the `Origin`
+  header and a same-site session cookie; every action is written to an audit
+  log with the person, time and command.
+
+## Tasks
+
+### [ ] Task 1 - `relay state -Json`
+
+- **Files:** `scripts/relay.ps1` (modify), `board/STATE.md` (create),
+  `tests/smoke.ps1` (modify)
+- **Do:** Move the collection part of `Invoke-RelayDashboard` into
+  `Get-RelayState` and add the command `state` with `-Json`, which prints one
+  JSON object: `generated`, `repo`, `branch`, `mainBranch`, `notes`, `locks`,
+  `stop` (from spec 004), `queue` (jobs, empty without spec 004), `specs`
+  (number, name, title, status, group, tasks with number, title, done, model,
+  acceptance items with text, done and manual flag; open questions with line,
+  text, decided and recommendation), `gates` (waiting approvals), `questions`
+  (open lines with spec and task), `log`, `runs` (from `runs.jsonl`), `commits`
+  (sha, date, subject, spec and task parsed from the subject), `ci`, `pr` (URL
+  if known). `relay dashboard` renders from the same object. `board/STATE.md`
+  documents every field; field names are stable.
+- **Tests at:** `relay state -Json` output parsed in `tests/smoke.ps1`.
+- **Model:** strong
+- **Acceptance:**
+  - [ ] After the autopilot block, the JSON parses and lists spec 004 with two
+        done tasks, an acceptance item with `manual: true`, a log line and a
+        commit with `spec: "004"` and `task: 2`
+  - [ ] `relay dashboard` output is unchanged for the existing checks
+  - [ ] `pwsh -File tests/smoke.ps1` passes
+
+### [ ] Task 2 - Commands the board needs: `answer`, `spec-approve`
+
+- **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
+- **Do:** `relay answer 004-t2 "<text>" -By "<name>"` appends the answer under
+  the question in `QUESTIONS.md` on the integration branch (commit, push per
+  push mode) and stores it in `.relay/answers.json` for the next build prompt
+  of that task (same store as the `/relay answer` comment of spec 004).
+  `relay spec-approve 007 -Decision "<text>" -By "<name>"` checks the spec
+  (`relay check` without FAIL), sets `**Status:** approved (<date>, <name>:
+  <decision>)`, adds `- **Decided (<date>, <name>):** <decision>` as the first
+  bullet of "Open questions", commits on `main` with the person as author
+  (`-By` as `Name <email>` when it looks like one) and pushes. It refuses when
+  the working tree of `main` is dirty or the spec is already approved.
+- **Tests at:** both commands in `tests/smoke.ps1`.
+- **Acceptance:**
+  - [ ] `spec-approve` on a draft spec: status line and Decided bullet as
+        described, one commit on `main` on the remote with the given author
+  - [ ] `spec-approve` on a spec with a FAIL in `relay check` refuses and
+        changes nothing
+  - [ ] `answer` adds the text to `QUESTIONS.md` on the branch and to
+        `.relay/answers.json`
+  - [ ] `pwsh -File tests/smoke.ps1` passes
+
+### [ ] Task 3 - Board server: config, login, roles, security
+
+- **Files:** `board/package.json` (create), `board/tsconfig.json` (create),
+  `board/src/server/config.ts` (create), `board/src/server/auth.ts` (create),
+  `board/src/server/app.ts` (create), `board/src/server/main.ts` (create),
+  tests next to each file
+- **Do:** Config from environment: `RELAY_BOARD_BIND` (default `127.0.0.1`),
+  `RELAY_BOARD_PORT` (default `8080`), `RELAY_REPO` (path), `RELAY_CMD`,
+  `RELAY_BOARD_AUTH` (`password` or `proxy`; no default: the server refuses to
+  start without it), `RELAY_BOARD_USERS` (`name:bcrypt-hash` list, for
+  `password`), `RELAY_BOARD_PROXY_USER_HEADER` (default `X-Forwarded-Email`)
+  and `RELAY_BOARD_TRUSTED_PROXY` (addresses whose header is believed; with
+  `proxy` and no trusted address the server refuses to start),
+  `RELAY_BOARD_MAINTAINERS` (names or emails that may act). Login page for
+  `password` with a signed, `HttpOnly`, `SameSite=Strict` session cookie
+  (secret from `RELAY_BOARD_SECRET`, at least 32 characters) and a rate limit
+  on failed logins. `GET /api/me` returns name and role (`maintainer` or
+  `viewer`). Every `POST` checks the session, the role and that `Origin`
+  matches the board's own address. Security headers (CSP without inline
+  scripts, no framing, `nosniff`, `no-store` for API answers). `/health`
+  without login.
+- **Tests at:** Hono app with `app.request()` in Vitest.
+- **Model:** strong
+- **Acceptance:**
+  - [ ] Start without `RELAY_BOARD_AUTH`, or `proxy` without a trusted proxy:
+        exits with a clear message
+  - [ ] Wrong password: 401 and after 10 tries 429; right password: cookie
+        with `HttpOnly` and `SameSite=Strict`
+  - [ ] Proxy header from an untrusted address is ignored (401)
+  - [ ] A viewer gets 403 on every `POST`; a `POST` with a foreign `Origin` gets
+        403
+  - [ ] `npm test`, `npm run lint`, `npm run typecheck` in `board/` pass
+
+### [ ] Task 4 - Live state: polling, file watch, Server-Sent Events
+
+- **Files:** `board/src/server/state.ts` (create), `board/src/server/events.ts`
+  (create), `board/src/server/app.ts` (modify), tests
+- **Do:** A state service runs `RELAY_CMD state -Json` at most every
+  `RELAY_BOARD_REFRESH` seconds (default 10), at once after an action, and when
+  files under `.relay/` or `.git/refs/` change (debounced 1 s). It keeps the
+  last good state and an error note if a call fails. `GET /api/state` returns
+  it; `GET /api/events` is an SSE stream that sends the full state on connect
+  and a new one whenever it changes, with a heartbeat every 25 s. Only one
+  relay call runs at a time.
+- **Tests at:** state service with a stub `RELAY_CMD` (a Node script that
+  prints fixture JSON) in Vitest.
+- **Acceptance:**
+  - [ ] Two clients on `/api/events` both get the new state after the stub's
+        output changes
+  - [ ] A failing call keeps the last state and adds an error note
+  - [ ] Never two relay calls at once (counter in the stub)
+  - [ ] `npm test` in `board/` passes
+
+### [ ] Task 5 - Actions API and audit log
+
+- **Files:** `board/src/server/actions.ts` (create), `board/src/server/app.ts`
+  (modify), tests
+- **Do:** `POST /api/actions/<name>` for `queue-add` (specs, branch),
+  `run-now` (starts `queue run` in the background; refuses while a run holds
+  the lock), `stop`, `stop-clear`, `gate-approve` (spec-task),
+  `question-answer` (spec-task, text), `question-accept` (spec-task: answer
+  "Recommendation accepted"), `spec-approve` (spec, decision text). Each input
+  is validated (spec `^\d{3}$`, spec-task `^\d{3}-t\d+$`, branch `^[\w./-]+$`
+  without `..`, text up to 2,000 characters), passed as separate arguments
+  (never through a shell) with `-By` set to the logged-in person. The answer
+  is the command's exit code and the last lines of its output. Every action
+  is appended to `.relay/board/audit.jsonl` (time, person, action, arguments,
+  result) and triggers a state refresh.
+- **Tests at:** actions with a stub `RELAY_CMD` that records its arguments.
+- **Model:** strong
+- **Acceptance:**
+  - [ ] Each action calls the stub with the expected arguments including `-By`
+  - [ ] Invalid input (`../x`, `004;rm`) gets 400 and no call
+  - [ ] Every action, also a failed one, has an audit line
+  - [ ] `npm test` in `board/` passes
+
+### [ ] Task 6 - Page shell and overview
+
+- **Files:** `board/index.html` (create), `board/vite.config.ts` (create),
+  `board/src/web/main.tsx` (create), `board/src/web/App.tsx` (create),
+  `board/src/web/Overview.tsx` (create), `board/src/web/styles.css` (create),
+  `board/e2e/overview.spec.ts` (create), `board/playwright.config.ts` (create)
+- **Do:** The server serves the built page. Navigation: Overview, Inbox,
+  Specs, Results (tabs at the top on desktop, at the bottom on a phone). A dot
+  shows whether the live connection is up; it reconnects by itself. Overview:
+  a large state line ("Run on mvp: spec 051, task 4 of 12, since 07:40" or
+  "Idle"), the emergency brake button (with confirmation) and its state, the
+  queue with "Run now" and "Add specs", counts (tasks done, in progress,
+  waiting for you), the last log lines and CI runs. Viewers see the same page
+  without buttons. Light and dark colours, works at 390 px.
+- **Tests at:** Playwright against the server with a stub `RELAY_CMD`, 390 and
+  1366 px.
+- **Acceptance:**
+  - [ ] The state line and queue match the stub state; after the stub changes,
+        the page updates without reload
+  - [ ] The brake asks for confirmation, calls `stop`, and shows "stopped"
+  - [ ] A viewer sees no action buttons
+  - [ ] `npm run test:e2e` in `board/` passes at 390 and 1366 px
+
+### [ ] Task 7 - Inbox: gates and questions
+
+- **Files:** `board/src/web/Inbox.tsx` (create), `board/e2e/inbox.spec.ts`
+  (create), `board/src/web/App.tsx` (modify)
+- **Do:** Everything waiting for a person, newest first: gates with the files
+  that tripped them and a link to the diff ("Approve" with confirmation), open
+  questions with their recommendation ("Accept recommendation" or "Answer"
+  with a text field). The Inbox tab shows a count badge. After an action the
+  item moves to "Done today" with who did it.
+- **Tests at:** Playwright with stub state.
+- **Acceptance:**
+  - [ ] Approving a gate calls `gate-approve` with the right spec-task
+  - [ ] An answer with text calls `question-answer`; "Accept" calls
+        `question-accept`
+  - [ ] The badge count equals gates plus open questions
+  - [ ] `npm run test:e2e` passes at 390 and 1366 px
+
+### [ ] Task 8 - Specs: read, decide, approve
+
+- **Files:** `board/src/web/Specs.tsx` (create), `board/src/web/SpecDetail.tsx`
+  (create), `board/src/server/spec.ts` (create: `GET /api/spec/<NNN>` returns
+  the spec text from the main branch), `board/e2e/specs.spec.ts` (create)
+- **Do:** List with filter by group (in progress, approved, draft, done) and
+  search by title. Detail: the spec rendered from Markdown with raw HTML
+  disabled (`markdown-it` with `html: false`, a new dependency named here),
+  tasks with their progress, open questions each with its recommendation and
+  "Decided" state. For a draft: a decision box prefilled with "All open
+  questions with their recommendation", editable, and "Approve spec" (calls
+  `spec-approve`). The status line updates live after the commit.
+- **Tests at:** Playwright with stub state and a fixture spec; Vitest for the
+  Markdown rendering (a `<script>` in the spec text appears as text).
+- **Acceptance:**
+  - [ ] Approve sends the decision text and spec number
+  - [ ] A spec containing `<script>` shows it as text
+  - [ ] Filter and search narrow the list
+  - [ ] `npm test` and `npm run test:e2e` pass
+
+### [ ] Task 9 - Results: diffs and test guide
+
+- **Files:** `board/src/web/Results.tsx` (create), `board/src/web/Diff.tsx`
+  (create), `board/src/server/diff.ts` (create), `board/src/server/checks.ts`
+  (create), `board/e2e/results.spec.ts` (create)
+- **Do:** Per finished spec on the integration branch: its tasks with commit,
+  rounds and minutes (from the run record), a link to each task's diff, the
+  "Try it" checklist from the `(manual)` items with check boxes for
+  maintainers (stored in `.relay/board/checks.json` with person and time), and
+  the pull request link. `GET /api/diff/<sha>` returns `git show --stat
+  --patch` for a commit, but only for commits that `relay state` lists for the
+  integration branch (no arbitrary refs), and at most 1 MB. The diff view shows
+  files collapsible, added and removed lines coloured, own small renderer (no
+  library).
+- **Tests at:** Vitest for the sha check and size limit; Playwright with stub
+  state and a fixture diff.
+- **Acceptance:**
+  - [ ] A sha not in the state gets 404; a valid one shows its files
+  - [ ] Ticking a manual check persists across reload and shows who ticked it
+  - [ ] `npm test` and `npm run test:e2e` pass
+
+### [ ] Task 10 - Container, Compose and CI
+
+- **Files:** `board/Dockerfile` (create), `server/compose.yaml` (create or
+  modify after spec 004 Task 6), `server/.env.example` (modify),
+  `.github/workflows/smoke.yml` (modify: new job `board`)
+- **Do:** Multi-stage image: build the page, then Node 24 slim with
+  PowerShell, git and the built board, running as a non-root user. Compose
+  service `board` with `profiles: [board]`, the repository volume shared with
+  the runner, `ports: "${RELAY_BOARD_BIND:-127.0.0.1}:${RELAY_BOARD_PORT:-8080}:8080"`,
+  all `RELAY_BOARD_*` variables from `.env`, a health check on `/health`. The
+  CI job runs lint, typecheck, unit tests, build and the Playwright tests of
+  `board/` on Linux.
+- **Tests at:** the CI job; `docker compose config` where Docker is available.
+- **Acceptance:**
+  - [ ] The `board` CI job passes
+  - [ ] (manual) `COMPOSE_PROFILES=board docker compose up -d` with password
+        users: login works, the overview shows the repository, `ss -ltn` shows
+        the port only on the bind address
+  - [ ] (manual) Behind oauth2-proxy with a trusted address: the person from
+        the header is shown, a viewer sees no buttons
+
+### [ ] Task 11 - Docs
+
+- **Files:** `README.md` (modify), `docs/BOARD.md` (create),
+  `docs/AUTOPILOT.md` (modify)
+- **Do:** `docs/BOARD.md`: what the board shows and does, roles, every
+  `RELAY_BOARD_*` variable with its default, setups for one person (password,
+  local), a server (Caddy with HTTPS in front) and a company (internal address,
+  oauth2-proxy with the company login, maintainers list), the audit log, and
+  what stays a human decision. README and AUTOPILOT link to it.
+- **Tests at:** none (docs).
+- **Acceptance:**
+  - [ ] Every `RELAY_BOARD_*` variable is in `docs/BOARD.md` with its default
+  - [ ] `pwsh -File tests/smoke.ps1` passes
+
+## Open questions
+
+- **Build order?** Recommendation: spec 004 Tasks 1 to 6 first (the board's
+  actions need queue, gates, stop and the run record), then this spec, then
+  spec 004 Task 8 (docs). Spec 004 Task 7 is dropped in favour of Task 10 here.
+- **Who is a maintainer by default?** Recommendation: nobody; the server warns
+  at start when `RELAY_BOARD_MAINTAINERS` is empty and everyone is a viewer.
+- **Live updates by polling `relay state`?** Recommendation: yes, every 10 s
+  plus a file watch; a relay call takes about 2 s on a repository with 40
+  specs. A long-running relay process with its own API is a later step if it
+  gets slow.
+- **Store manual checks in git?** Recommendation: no, in `.relay/board/` on the
+  server; the pull request section shows them when the next summary is
+  written (later).
+- **New dependencies:** `hono`, `@hono/node-server`, `react`, `react-dom`,
+  `vite`, `@vitejs/plugin-react`, `typescript`, `vitest`, `@playwright/test`,
+  `bcryptjs`, `markdown-it`, plus lint and types. Recommendation: accept; no
+  UI kit, no state library.
+
+## Implementation notes
+
+<!-- The build agent appends one line per finished task. -->
