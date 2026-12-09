@@ -304,6 +304,33 @@ try {
     $out = (& $relay check 003 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'WARN\s+template text or <placeholder> left in the spec: line 7, line 12') "check: template leftovers reported ($out)"
     Remove-Item $leftSpec
+
+    # Open questions: decided lines, recommendations, required sections.
+    $qSpec = Join-Path $repo 'docs/specs/010-questions.md'
+    $qHead = "# 010 - Questions`n`n**Status:** STATUS`n`n## Tasks`n`n### [ ] Task 1 - One`n`n- **Files:** ``a.txt`` (create)`n- **Do:** it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'draft') + "- **Decided (2026-12-09):** use the cache.`n- **Which port?** Unclear.`n  More text.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'WARN\s+1 open question\(s\) without a decision: line 18') "check: one undecided question ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved') + "- **Decided (2026-12-09):** use the cache.`n- **Which port?** Recommendation: 8080.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'WARN\s+\d+ open question' -and $out -match 'info\s+1 open question\(s\) decided by their recommendation') "check: approved spec, question with a recommendation ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved') + "- **Decided:** all questions with their recommendation.`n- **Which port?** Unclear.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question') "check: 'all with their recommendation' settles every question ($out)"
+    $configPath = Join-Path $repo 'relay.config.json'
+    $savedConfig = Read-Text $configPath
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName spec -NotePropertyValue ([pscustomobject]@{ requiredSections = @('Privacy'); decidedMarkers = @('Decided', 'Entschieden'); recommendationMarkers = @('Recommendation', 'Empfehlung') }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'draft') + "- **Entschieden (9.12.):** Port 8080.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'FAIL\s+missing section ## Privacy') "check: required section missing ($out)"
+    Check ($out -notmatch 'open question') "check: German decided marker from the config ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved'), $utf8)
+    $msg = Get-ThrownMessage { & $relay autopilot 010 -DryRun }
+    Check ($msg -like '*has problems*') "autopilot refuses a spec without a required section ($msg)"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+    Remove-Item $qSpec
     $msg = Get-ThrownMessage { & $relay run 002 }
     Check ($msg -like '*has problems*') 'run refuses a broken spec'
     Remove-Item $badSpec

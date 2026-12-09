@@ -91,7 +91,7 @@ gets one section per finished spec that a human can test from.
   - [ ] `push: sometimes` stops with a message that names `task, spec, end`
   - [ ] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 3 - `relay check`: decided questions and required sections
+### [x] Task 3 - `relay check`: decided questions and required sections
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -213,3 +213,4 @@ gets one section per finished spec that a human can test from.
 
 - Task 1: lock in `.relay/autopilot-<branch>.lock`; `RELAY_LOCK_POLL_SECONDS` shortens the `-Wait` interval for tests. `-Wait` itself has no smoke check (it would need a second process).
 - Task 2: `Initialize-Integration` no longer pushes; the first push comes with the first finished spec (or task), so a run without changes starts no CI. A `finally` pushes unpushed commits after an unexpected error. The push count is checked through the reflog of the bare origin (`core.logAllRefUpdates`), which works on Windows without hooks. The agent stub got `RELAY_STUB_CHANGES_SPEC` for a stop in the second spec of a run.
+- Task 3: only top-level bullets count as questions now (sub-bullets used to count too). A first bullet that is decided and mentions a recommendation settles the whole section. An empty marker list in the config keeps the default, because it would match every line.

@@ -88,6 +88,17 @@ $lockPollSeconds = 60
 if ($env:RELAY_LOCK_POLL_SECONDS) { $lockPollSeconds = [int]$env:RELAY_LOCK_POLL_SECONDS }
 # True while the integration branch has commits that are not pushed yet.
 $script:pendingPush = $false
+# Spec rules for relay check: sections every spec needs, and the words that
+# mark a decided open question or a recommendation (a project in another
+# language adds its own words, e.g. "Entschieden" and "Empfehlung").
+$specRules = @{ requiredSections = @(); decidedMarkers = @('Decided'); recommendationMarkers = @('Recommendation') }
+if ($config.spec) {
+    foreach ($key in @('requiredSections', 'decidedMarkers', 'recommendationMarkers')) {
+        $values = @($config.spec.$key | Where-Object { $_ })
+        # An empty marker list would match every line; keep the default then.
+        if ($null -ne $config.spec.$key -and ($key -eq 'requiredSections' -or $values.Count -gt 0)) { $specRules[$key] = $values }
+    }
+}
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
 
@@ -954,6 +965,7 @@ function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
     }
 
     $statusLine = $lines | Where-Object { $_ -match '^\*\*Status:\*\*\s*(.+)$' } | Select-Object -First 1
+    $approved = [bool]($statusLine -and $statusLine -match '(approved|in progress)')
     if (-not $statusLine) { Note 'FAIL' 'no "**Status:**" line' }
     elseif ($statusLine -notmatch '(approved|in progress)') { Note 'WARN' "status is not approved yet: $($statusLine -replace '^\*\*Status:\*\*\s*', '')" }
 
@@ -1024,12 +1036,39 @@ function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
         Note 'WARN' ("template text or <placeholder> left in the spec: " + (($leftovers | Select-Object -First 3) -join ', '))
     }
 
-    $inOpen = $false; $open = 0
-    foreach ($line in $lines) {
-        if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); continue }
-        if ($inOpen -and $line -match '^\s*- \S' -and $line -notmatch '<.*>') { $open++ }
+    foreach ($section in @($specRules.requiredSections)) {
+        $pattern = '^##\s+' + [regex]::Escape([string]$section) + '\b'
+        if (-not ($lines | Where-Object { $_ -match $pattern })) { Note 'FAIL' "missing section ## $section (spec.requiredSections)" }
     }
-    if ($open -gt 0) { Note 'WARN' "$open open question(s): resolve them or mark them as decided" }
+
+    # Open questions: top-level bullets, each with its continuation lines.
+    $questions = New-Object System.Collections.Generic.List[object]
+    $inOpen = $false; $lineNo = 0; $q = $null
+    foreach ($line in $lines) {
+        $lineNo++
+        if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); $q = $null; continue }
+        if (-not $inOpen) { continue }
+        if ($line -match '^- \S') {
+            $q = [pscustomobject]@{ line = $lineNo; text = $line }
+            if ($line -notmatch '<.*>') { $questions.Add($q) }
+        } elseif ($q -and $line.Trim()) { $q.text += ' ' + $line.Trim() }
+    }
+    $decidedRe = '^-\s*\**\s*(' + ((@($specRules.decidedMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
+    $recommendRe = '(' + ((@($specRules.recommendationMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
+    $allDecided = $questions.Count -gt 0 -and $questions[0].text -match "(?i)$decidedRe" -and $questions[0].text -match "(?i)$recommendRe"
+    $undecided = @()
+    if (-not $allDecided) { $undecided = @($questions | Where-Object { $_.text -notmatch "(?i)$decidedRe" }) }
+    $byRecommendation = @()
+    if ($approved) {
+        $byRecommendation = @($undecided | Where-Object { $_.text -match "(?i)$recommendRe" })
+        $undecided = @($undecided | Where-Object { $_.text -notmatch "(?i)$recommendRe" })
+    }
+    if ($byRecommendation.Count -gt 0) {
+        Note 'info' ("$($byRecommendation.Count) open question(s) decided by their recommendation when built: line " + ((@($byRecommendation | Select-Object -First 3) | ForEach-Object { $_.line }) -join ', line '))
+    }
+    if ($undecided.Count -gt 0) {
+        Note 'WARN' ("$($undecided.Count) open question(s) without a decision: line " + ((@($undecided | Select-Object -First 3) | ForEach-Object { $_.line }) -join ', line '))
+    }
 
     $next = $tasks | Where-Object { -not $_.done } | Select-Object -First 1
     if (-not $quiet -or $fails -gt 0 -or $warns -gt 0) {

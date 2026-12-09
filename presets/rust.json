@@ -47,5 +47,10 @@
     "logDir": "docs/autopilot",
     "maxTurns": 200,
     "push": "spec"
+  },
+  "spec": {
+    "requiredSections": [],
+    "decidedMarkers": ["Decided"],
+    "recommendationMarkers": ["Recommendation"]
   }
 }
