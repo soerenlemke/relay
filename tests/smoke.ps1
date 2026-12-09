@@ -955,6 +955,46 @@ try {
     Pop-Location
 }
 
+# --- server files (spec 004): exist and parse; building and running is manual ---
+
+Write-Host ''
+Write-Host '# server files'
+$serverDir = Join-Path $relayRoot 'server'
+$dockerfile = Join-Path $serverDir 'Dockerfile'
+Check (Test-Path $dockerfile) 'server: Dockerfile exists'
+if (Test-Path $dockerfile) {
+    $docker = @(Get-Content $dockerfile -Encoding UTF8)
+    $instructions = @($docker | Where-Object { $_ -match '^[A-Z]+\s' } | ForEach-Object { ($_ -split '\s+')[0] })
+    $known = @('FROM', 'ARG', 'RUN', 'ENV', 'USER', 'WORKDIR', 'ENTRYPOINT', 'CMD', 'COPY', 'LABEL')
+    Check ($instructions.Count -gt 0 -and $instructions[0] -in @('FROM', 'ARG') -and @($instructions | Where-Object { $known -notcontains $_ }).Count -eq 0) "server: Dockerfile has only known instructions ($($instructions -join ' '))"
+    $users = @($docker | Where-Object { $_ -match '^USER\s+(\S+)' } | ForEach-Object { ($_ -split '\s+')[1] })
+    Check ($users.Count -gt 0 -and $users[-1] -ne 'root' -and $users[-1] -ne '0') 'server: the image runs as a user without root'
+    Check (@($docker | Where-Object { $_ -match '(?i)(API_KEY|TOKEN|PASSWORD)\s*=\s*\S' }).Count -eq 0) 'server: no secrets in the Dockerfile'
+    $entry = ($docker | Where-Object { $_ -match '^ENTRYPOINT ' }) -replace '^ENTRYPOINT\s+', ''
+    $parsedEntry = $null; try { $parsedEntry = $entry | ConvertFrom-Json } catch { }
+    Check ($parsedEntry -and @($parsedEntry)[0] -eq 'pwsh') 'server: ENTRYPOINT is a JSON list starting pwsh'
+}
+foreach ($unit in @('relay-queue.service', 'relay-queue.timer')) {
+    $path = Join-Path $serverDir $unit
+    Check (Test-Path $path) "server: $unit exists"
+    if (-not (Test-Path $path)) { continue }
+    $lines = @(Get-Content $path -Encoding UTF8 | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' })
+    # Continuation lines (ending with a backslash) belong to the line before.
+    $bad = @(); $section = ''; $prevCont = $false
+    foreach ($l in $lines) {
+        if ($prevCont) { $prevCont = $l.TrimEnd().EndsWith('\'); continue }
+        if ($l -match '^\[(\w+)\]$') { $section = $Matches[1]; continue }
+        if (-not $section -or $l -notmatch '^[A-Za-z]+=') { $bad += $l }
+        $prevCont = $l.TrimEnd().EndsWith('\')
+    }
+    Check ($bad.Count -eq 0) "server: $unit parses as a unit file ($($bad -join ' / '))"
+}
+$service = Read-Text (Join-Path $serverDir 'relay-queue.service')
+Check ($service -match '\[Service\]' -and $service -match 'queue run' -and $service -match 'dashboard' -and $service -match '--env-file') 'server: the service runs queue run and the dashboard with an env file'
+$timer = Read-Text (Join-Path $serverDir 'relay-queue.timer')
+Check ($timer -match '\[Timer\]' -and $timer -match '5min' -and $timer -match 'Unit=relay-queue\.service') 'server: the timer starts the service every five minutes'
+Check ((Read-Text (Join-Path $serverDir 'README.md')) -match 'What a person still does') 'server: README says what a person still does'
+
 # --- update-skills.ps1 against a fake upstream ---------------------------------
 
 Write-Host ''

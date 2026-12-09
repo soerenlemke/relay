@@ -138,7 +138,7 @@ dashboard shows.
   - [x] The dashboard page lists the last runs with their minutes
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 6 - Container and server setup
+### [x] Task 6 - Container and server setup
 
 - **Files:** `server/Dockerfile` (create), `server/relay-queue.service`
   (create), `server/relay-queue.timer` (create), `server/README.md` (create),
@@ -153,7 +153,7 @@ dashboard shows.
   approve specs, answer gates, merge.
 - **Tests at:** existence and syntax of the files; the rest is manual.
 - **Acceptance:**
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
   - [ ] (manual) On a fresh server: the image builds, a queued job runs, the
         dashboard updates, a gate comment reaches the phone
 
@@ -245,3 +245,4 @@ dashboard shows.
 - Task 3: one issue per queue job (created at the start, closed when done), messages as comments that start with `<!-- relay -->` and are never read back as commands; `/relay` lines count only from `notify.maintainers` or the repository owner (`user.login`), new comments only (`lastComment`); answers in `.relay/answers.json`, handed to the build through `.relay/answers.md` in the worktree (never on the command line) and written under their question in QUESTIONS.md; an open question of the spec without a decided marker is asked once in a run with a channel and holds the job (exit 0, state waiting) until an answer or `notify.answerHours`, then the recommendation is built and marked; `/relay stop` writes `.relay/STOP` (read in Task 4). `Get-SpecQuestions` was extracted from `relay check`. Outside the file list: `tests/stubs/agent-stub.ps1` keeps a copy of the answers file for the checks.
 - Task 4: config `budget` (0 or missing = no limit; presets 30 tasks, 600 minutes, 20 pushes, cost 0), checked before each task after reading the channel; a limit or the stop switch ends the run with the reason in QUESTIONS.md, summary, push and exit code 4 (the final push may exceed maxPushes so no finished work stays local). `relay stop [-Clear]`; STOP set before a start means nothing is checked out or pushed; a queue job paused by the switch stays `waiting`, a budget stop becomes `stopped` (otherwise the timer would restart it at once).
 - Task 5: one JSON line per task in `<logDir>/runs.jsonl` (run id, branch, spec, task, start, end, minutes, builds, rounds, models, gates, result, reason, costUsd, inputTokens, outputTokens), written with the task commit or with the stop note; unattended Claude Code calls use `--output-format json`, relay reads the answer from `result` and adds `total_cost_usd` and usage tokens (this also feeds budget.maxCostUsd); other providers leave cost and tokens null. A task resumed after a gate has a "gate" and a "shipped" line with the same builds and rounds. The static dashboard shows the last five runs. Outside the file list: `tests/stubs/agent-stub.ps1` answers in Claude's JSON format when `--output-format json` is passed.
+- Task 6: image `relay-runner` on node:24-bookworm-slim with PowerShell 7.5.4, gh and the agent CLIs from `AGENT_CLIS` (pinned versions), user uid 10001; the parent folder is the volume (`/work`, repository at `/work/repo`) because relay puts worktrees next to the repository; the service runs one container per run (`--init`, no capabilities, env file) with `queue run` and always the dashboard after it (ExecStopPost), exit codes 3 and 4 count as success. Building and running stay manual (no Docker here). A killed run blocks the queue for `staleLockHours`: documented, see docs/autopilot/QUESTIONS.md.

@@ -1,0 +1,16 @@
+# Runs relay-queue.service every five minutes (see server/README.md).
+
+[Unit]
+Description=relay queue run every five minutes
+
+[Timer]
+OnBootSec=2min
+# Also when the timer is enabled long after boot.
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+# Missed runs while the server was off are not repeated.
+Persistent=false
+Unit=relay-queue.service
+
+[Install]
+WantedBy=timers.target
