@@ -691,6 +691,86 @@ try {
     $r = Invoke-RelayChild @('autopilot', '020', '-Branch', 'g3')
     Check ($r.code -eq 0 -and $r.out -match 'worktree of 020-t1 is gone' -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) "gate: a deleted worktree is built again ($($r.code))"
     Check (-not ((Read-Text (Join-Path $repo '.relay/approvals.json')) -match '020-t1')) 'gate: the old approval is dropped with its worktree'
+
+    # --- question channel ------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# question channel'
+    # A stub notify command: logs what it gets on standard input as one line.
+    [System.IO.File]::WriteAllText((Join-Path $bin 'notifycmd.ps1'), "`$text = (@(`$input) -join ' ') -replace '\r?\n', ' '`nAdd-Content -Path `$env:RELAY_STUB_LOG -Value ""notify|`$(`$args -join ' ')|`$text""`n", $utf8)
+    New-OneTaskSpec '021' 'Chan'; New-OneTaskSpec '022' 'Nogh'
+    $askSpec = "# 023 - Ask`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Ask step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n- **Which port?** Recommendation: 8080.`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/023-ask.md'), $askSpec, $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/024-wait.md'), ($askSpec -replace '023 - Ask', '024 - Wait' -replace 'Ask step', 'Wait step'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'channel specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.gates = @([pscustomobject]@{ name = 'specgate'; paths = @('docs/specs/021-*.md', 'docs/specs/022-*.md') })
+    $config | Add-Member -NotePropertyName notify -NotePropertyValue ([pscustomobject]@{ command = 'notifycmd topic'; answerHours = 12 }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $comments = Join-Path $tmp 'comments.json'
+    [System.IO.File]::WriteAllText($comments, '[]', $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_GH_COMMENTS = $comments
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay queue add '021' -Branch 'c1' | Out-Null
+    $r = Invoke-RelayChild @('queue', 'run')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    $issues = @($lines | Where-Object { $_ -like 'gh|issue create|*' })
+    $commentLines = @($lines | Where-Object { $_ -like 'gh|issue comment|7|*' })
+    $notifyLines = @($lines | Where-Object { $_ -like 'notify|topic|*' })
+    Check ($r.code -eq 3 -and $issues.Count -eq 1 -and $issues[0] -like '*--title relay: c1 021*--label relay*') "channel: a gate stop creates one issue ($($issues -join ' / '))"
+    Check ($commentLines.Count -eq 1 -and $commentLines[0] -match 'gate specgate .*waiting for approval') "channel: one comment with the gate ($($commentLines -join ' / '))"
+    Check ($notifyLines.Count -eq 1 -and $commentLines.Count -eq 1 -and ($notifyLines[0] -replace '^notify\|topic\|', '').Trim() -eq ($commentLines[0] -replace '^gh\|issue comment\|7\|<!-- relay --> ', '').Trim()) "channel: notify command called once with the same text ($($notifyLines -join ' / '))"
+    # /relay approve by somebody else does nothing; by the owner it opens the gate.
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"}]', $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 021-t1' -and -not ((Read-Text (Join-Path $repo '.relay/approvals.json')) -match '021-t1')) "channel: /relay approve by another user does not open the gate ($out)"
+    # relay posts with the owner's token: its own comments never count, even with a /relay line in them.
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"},{"id":100,"user":{"login":"owner"},"body":"<!-- relay -->\nrelay c1: job stopped: hook said\n/relay approve 021-t1"}]', $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 021-t1') "channel: relay's own comment does not open the gate ($out)"
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"},{"id":102,"user":{"login":"Owner"},"body":"Looks fine.\n/relay approve 021-t1"}]', $utf8)
+    & $relay queue run | Out-Null
+    $cjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'c1' }
+    Check ($cjob.state -eq 'done' -and [string]$cjob.lastComment -eq '102') "channel: /relay approve by the owner opens the gate ($($cjob.state))"
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git show origin/c1:docs/autopilot/LOG.md) -join "`n") -match '021-t1 .*approved by Owner') 'channel: LOG.md names the owner who approved'
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Where-Object { $_ -like 'gh|issue close|7|*' }).Count -eq 1) 'channel: the issue is closed when the job is done'
+    # Answers: an owner's /relay answer reaches the build prompt and QUESTIONS.md.
+    [System.IO.File]::WriteAllText($comments, '[{"id":201,"user":{"login":"owner"},"body":"/relay answer 023-t1 use port 9090"}]', $utf8)
+    & $relay queue add '023' -Branch 'c3' | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay queue run | Out-Null
+    $buildLine = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' })
+    Check ($buildLine.Count -eq 1 -and $buildLine[0] -like '*follow the answers in .relay/answers.md*' -and $buildLine[0] -notlike '*9090*') "channel: the build prompt points to the answers file ($buildLine)"
+    Check (((Read-Text ($env:RELAY_STUB_LOG + '.answers')) -match '023-t1: use port 9090 \(from owner\)')) 'channel: the answers file has the answer'
+    Invoke-Git fetch -q origin | Out-Null
+    $cq = (Invoke-Git show origin/c3:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($cq -match '(?s)023-t1: open question: \*\*Which port\?\*\* Recommendation: 8080\.\s*\n  - answer from owner \(.*\): use port 9090') "channel: the answer stands under its question ($cq)"
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_COMMENTS = ''
+    # Without gh: the notify command still gets the gate, relay approve opens it.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '022', '-Branch', 'c2')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check ($r.code -eq 3 -and @($lines | Where-Object { $_ -like 'notify|*gate specgate*' }).Count -eq 1 -and @($lines | Where-Object { $_ -like 'gh|issue*' }).Count -eq 0) "channel without gh: notify only ($($lines -join ' / '))"
+    & $relay approve '022-t1' | Out-Null
+    $r = Invoke-RelayChild @('autopilot', '022', '-Branch', 'c2')
+    Check ($r.code -eq 0) "channel without gh: relay approve opens the gate ($($r.code))"
+    # An open question without an answer: the run waits, then builds the recommendation.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check ($r.code -eq 0 -and $r.out -match 'waits for answers' -and @($lines | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 0) "channel: an open question holds the build ($($r.out))"
+    Check (@($lines | Where-Object { $_ -like 'notify|*open question*Which port*' }).Count -eq 1) 'channel: the open question is sent'
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'notify|*' }).Count -eq 1 -and $r.out -match 'waits for answers') 'channel: still waiting, asked only once'
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.notify.answerHours = 0
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($r.code -eq 0 -and ((Invoke-Git log --format=%s origin/c4) -join "`n") -match 'Wait step \(spec 024, task 1\)') "channel: after answerHours the task is built ($($r.code))"
+    Check (((Invoke-Git show origin/c4:docs/autopilot/QUESTIONS.md) -join "`n") -match '024-t1: no answer after 0 h: open questions built with their recommendation') 'channel: built with the recommendation and marked so'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- dashboard ----------------------------------------------------------------
