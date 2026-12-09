@@ -136,6 +136,6 @@ describe('actions', () => {
     for (let i = 0; i < 50 && (state.current().state as { v: number }).v !== 2; i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(state.current().state).toEqual({ v: 2 });
+    expect(state.current().state).toMatchObject({ v: 2 });
   });
 });

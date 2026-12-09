@@ -2,6 +2,7 @@
 // login mode, and listens on RELAY_BOARD_BIND:RELAY_BOARD_PORT.
 // Run with Node 24: node src/server/main.ts
 
+import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { ConfigError, loadConfig } from './config.ts';
 import type { BoardConfig } from './config.ts';
@@ -25,7 +26,8 @@ function start(): void {
   const runner = new RelayRunner({ command: config.relayCmd, cwd: config.repo });
   const state = new StateService({ runner, repo: config.repo, refreshSeconds: config.refreshSeconds });
   state.start();
-  const app = createApp({ config, state, actions: { runner, state, repo: config.repo } });
+  const staticRoot = fileURLToPath(new URL('../../dist/web', import.meta.url));
+  const app = createApp({ config, state, actions: { runner, state, repo: config.repo }, staticRoot });
   serve({ fetch: app.fetch, hostname: config.bind, port: config.port }, (info) => {
     console.log(`relay board on http://${config.bind}:${info.port} (login: ${config.auth}, repository: ${config.repo})`);
   });

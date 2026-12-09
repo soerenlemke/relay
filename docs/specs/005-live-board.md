@@ -170,7 +170,7 @@ channel always agree.
   - [x] Every action, also a failed one, has an audit line
   - [x] `npm test` in `board/` passes
 
-### [ ] Task 6 - Page shell and overview
+### [x] Task 6 - Page shell and overview
 
 - **Files:** `board/index.html` (create), `board/vite.config.ts` (create),
   `board/src/web/main.tsx` (create), `board/src/web/App.tsx` (create),
@@ -187,11 +187,11 @@ channel always agree.
 - **Tests at:** Playwright against the server with a stub `RELAY_CMD`, 390 and
   1366 px.
 - **Acceptance:**
-  - [ ] The state line and queue match the stub state; after the stub changes,
+  - [x] The state line and queue match the stub state; after the stub changes,
         the page updates without reload
-  - [ ] The brake asks for confirmation, calls `stop`, and shows "stopped"
-  - [ ] A viewer sees no action buttons
-  - [ ] `npm run test:e2e` in `board/` passes at 390 and 1366 px
+  - [x] The brake asks for confirmation, calls `stop`, and shows "stopped"
+  - [x] A viewer sees no action buttons
+  - [x] `npm run test:e2e` in `board/` passes at 390 and 1366 px
 
 ### [ ] Task 7 - Inbox: gates and questions
 
@@ -314,3 +314,4 @@ channel always agree.
 - Task 3: Hono app with security headers (CSP without inline code), Origin check on every non-GET request (the login too), signed HttpOnly SameSite=Strict session cookie (Secure over HTTPS), failed logins counted before the bcrypt check (10 per address and name in 15 minutes, then 429), proxy header only from `RELAY_BOARD_TRUSTED_PROXY`, role check on every non-GET request. Node 24 runs the server from TypeScript directly (type stripping), so there is no server build. Extra variable `RELAY_BOARD_ORIGIN` (public address for the Origin check). Outside the file list: `board/eslint.config.js`, `board/.gitignore`, `board/package-lock.json`.
 - Task 4: `StateService` runs `state -Json` every RELAY_BOARD_REFRESH seconds, on `refresh()` (a call during a read makes it read once more) and on changes of relay's state files in `.relay/` (allowlist: STOP, queue, gates, approvals, answers, locks; logs are left out) or under `.git/refs/`, debounced 1 s; relay's `generated` field does not count as a change; error notes mask credentials in URLs. SSE sends the newest state per client (no unbounded queue) and a ping every 25 s. Outside the file list: `src/server/relay.ts` (RelayRunner, shared with the actions: short calls one at a time, no shell; the long `queue run` of task 5 runs beside them on purpose, it holds relay's own lock) and `src/server/main.ts` (wiring).
 - Task 5: `POST /api/actions/<name>` with JSON input (queue-add {specs, branch}, gate-approve/question-accept {specTask}, question-answer {specTask, text}, spec-approve {spec, decision}); checked as in the spec plus no control characters, passed as an argument list in the `-Name:value` form (a value starting with '-' stays a value) with `-By:<logged-in person>`; every action, also a refused or failed one, gets a line in `.relay/board/audit.jsonl` (time, person, action, arguments, result); run-now starts `queue run` in the background and is refused (409) while a run holds a lock. Outside the file list: `src/server/main.ts` (wiring) and `src/server/relay.ts` (a spawn that throws at once now ends as exit code 127).
+- Task 6: React page built by Vite into `board/dist/web`, served by the board only after login (index.html for every page path, files under /assets); four tabs (top on a desktop, bottom under 700 px), live dot with EventSource that also reopens after an error answer (backoff 2 to 30 s; this path has no automated test), overview with state line, brake with confirmation, queue (Run now, Add specs), counts, log lines, CI and pull request. The page has no inline scripts or styles (CSP). Referrer-Policy is now `same-origin`: with `no-referrer` browsers send `Origin: null` on form posts and the board refused its own login form. Outside the file list: `src/web/{types,api,derive}.ts`, `src/web/ui.tsx`, `src/web/derive.test.ts`, `e2e/{setup,fixtures}.ts`, `src/server/{app,main}.ts` (serving the page), `src/server/testdata/relay-stub.mjs` (stop changes the stub state; `actions.test.ts` follows), `tsconfig.json`, `package.json` (scripts, React, Vite, Playwright with exact versions). `PW_CHROMIUM_PATH` points Playwright to an installed Chromium.

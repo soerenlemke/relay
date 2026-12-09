@@ -2,6 +2,9 @@
 // Origin check in front of everything else. /health is the only path that
 // answers without a login.
 
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -31,6 +34,8 @@ export interface AppDeps {
   state?: StateService;
   /** The buttons: POST /api/actions/<name>. */
   actions?: ActionDeps;
+  /** Folder of the built page (dist/web); without it the server has no page. */
+  staticRoot?: string;
   /** Adds the routes of later parts (state, actions, page) after login and checks. */
   extend?: (app: Hono<BoardEnv>) => void;
 }
@@ -126,7 +131,9 @@ export function createApp(deps: AppDeps): Hono<BoardEnv> {
     c.header('Content-Security-Policy', CSP);
     c.header('X-Frame-Options', 'DENY');
     c.header('X-Content-Type-Options', 'nosniff');
-    c.header('Referrer-Policy', 'no-referrer');
+    // Not "no-referrer": with it, browsers send "Origin: null" on form posts,
+    // and the Origin check would refuse the board's own login form.
+    c.header('Referrer-Policy', 'same-origin');
     c.header('Cross-Origin-Opener-Policy', 'same-origin');
     if (c.req.path.startsWith('/api/') || c.req.path === '/login') c.header('Cache-Control', 'no-store');
   });
@@ -217,5 +224,19 @@ export function createApp(deps: AppDeps): Hono<BoardEnv> {
   if (deps.state) registerEvents(app, deps.state);
   if (deps.actions) registerActions(app, deps.actions);
   deps.extend?.(app);
+
+  // The built page, only after login: its files and index.html for every
+  // other path (the page has its own navigation).
+  if (deps.staticRoot) {
+    const root = deps.staticRoot;
+    app.use('/assets/*', serveStatic({ root }));
+    app.get('*', async (c, next) => {
+      if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/assets/')) return next();
+      const html = await readFile(join(root, 'index.html'), 'utf8').catch(() => null);
+      if (html === null) return c.text('The board page is not built yet: run "npm run build" in board/.', 503);
+      c.header('Cache-Control', 'no-store');
+      return c.html(html);
+    });
+  }
   return app;
 }
