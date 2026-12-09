@@ -40,7 +40,9 @@ export function baseState() {
       { spec: '052', task: 1, key: '052-t1', text: 'open question: **Which store?** Recommendation: local storage.', answers: [] as string[], line: '', lines: [] as string[] },
     ],
     log: ['- 2026-12-09 06:10 - 050-t3 - checks ok - 1 build(s), 0 feedback round(s)', '- 2026-12-09 07:20 - 051-t1 - checks ok - 2 build(s), 1 feedback round(s)'],
-    runs: [] as unknown[],
+    runs: [
+      { run: 'r1', branch: 'mvp', spec: '050', task: 2, start: started, end: started, minutes: 12.5, builds: 2, rounds: 1, gates: [], result: 'shipped', costUsd: 0.42, inputTokens: 1000, outputTokens: 200 },
+    ] as unknown[],
     commits: [] as unknown[],
     ci: [{ created: started, status: 'completed', conclusion: 'success', sha: 'abc1234', title: 'feat: Search index (spec 051, task 1)' }],
     pr: { url: 'https://github.com/acme/demo-shop/pull/7' } as { url: string } | null,

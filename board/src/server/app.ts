@@ -26,6 +26,8 @@ import { registerActions } from './actions.ts';
 import type { ActionDeps } from './actions.ts';
 import type { StateService } from './state.ts';
 import { registerSpec } from './spec.ts';
+import { registerDiff } from './diff.ts';
+import { registerChecks } from './checks.ts';
 
 export interface AppDeps {
   config: BoardConfig;
@@ -225,6 +227,8 @@ export function createApp(deps: AppDeps): Hono<BoardEnv> {
   if (deps.state) {
     registerEvents(app, deps.state);
     registerSpec(app, { state: deps.state, repo: config.repo });
+    registerDiff(app, { state: deps.state, repo: config.repo });
+    registerChecks(app, config.repo);
   }
   if (deps.actions) registerActions(app, deps.actions);
   deps.extend?.(app);

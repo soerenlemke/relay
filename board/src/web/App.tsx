@@ -7,6 +7,7 @@ import { Overview } from './Overview.tsx';
 import { Inbox } from './Inbox.tsx';
 import { Specs } from './Specs.tsx';
 import { SpecDetail } from './SpecDetail.tsx';
+import { Results } from './Results.tsx';
 import { waitingCount } from './derive.ts';
 import type { Me } from './types.ts';
 
@@ -112,7 +113,7 @@ export function App() {
         ) : tab === 'specs' ? (
           /^\d{3}$/.test(param) ? <SpecDetail state={state} me={me} number={param} /> : <Specs state={state} />
         ) : (
-          <p className="sub">This view comes with a later version of the board.</p>
+          <Results state={state} me={me} param={param} />
         )}
       </main>
     </div>

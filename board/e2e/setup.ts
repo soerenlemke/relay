@@ -51,13 +51,47 @@ function createRepo(): void {
   for (const [name, text] of Object.entries(specFiles())) writeFileSync(join(repo, 'docs', 'specs', name), text);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
-  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'add', '-A');
-  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'commit', '-q', '-m', 'specs');
+  const as = ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com'];
+  git(...as, 'add', '-A');
+  git(...as, 'commit', '-q', '-m', 'specs');
+  // One commit per finished task of spec 050, for the diffs in Results.
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  for (let task = 1; task <= 3; task++) {
+    writeFileSync(join(repo, 'src', 'checkout.ts'), Array.from({ length: task * 3 }, (_, i) => `export const step${i} = ${i};`).join('\n') + '\n');
+    git(...as, 'add', '-A');
+    git(...as, 'commit', '-q', '-m', `feat: Checkout step ${task} (spec 050, task ${task})`);
+  }
+  // A commit on another branch: it exists, but relay state does not list it.
+  git('checkout', '-q', '-b', 'side');
+  writeFileSync(join(repo, 'side.txt'), 'not on the integration branch\n');
+  git(...as, 'add', '-A');
+  git(...as, 'commit', '-q', '-m', 'side');
+  writeFileSync(join(dir, 'side-sha.txt'), String(execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).trim());
+  git('checkout', '-q', 'main');
+}
+
+/** A commit that exists in the repository but not in the state. */
+export function sideCommit(): string {
+  return readFileSync(join(dir, 'side-sha.txt'), 'utf8').trim();
+}
+
+/** The commits of the fixture repository as relay state lists them, newest first. */
+export function repoCommits() {
+  const out = execFileSync('git', ['-C', join(dir, 'repo'), 'log', '--format=%H|%h|%aI|%s'], { encoding: 'utf8' });
+  return out
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const [sha = '', short = '', date = '', subject = ''] = line.split('|');
+      const m = /\(spec (\d{3}), task (\d+)/.exec(subject);
+      return { sha, short, date, subject, spec: m ? m[1]! : null, task: m ? Number(m[2]) : null };
+    });
 }
 
 /** Puts a state into the stub (base state plus changes) and forgets earlier calls. */
 export function setState(change: (state: ReturnType<typeof baseState>) => void = () => undefined): void {
   const state = baseState();
+  state.commits = repoCommits();
   change(state);
   writeFileSync(STATE_FILE, JSON.stringify(state));
   if (existsSync(CALLS_FILE)) rmSync(CALLS_FILE);

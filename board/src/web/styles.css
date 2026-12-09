@@ -140,6 +140,18 @@ ul.acceptance { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var
 .markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
 .markdown td, .markdown th { border: 1px solid var(--line); padding: 4px 6px; }
 
+h3.try { font-size: 14px; margin: 14px 0 6px; }
+.checklist label { display: inline; }
+.diff-head { white-space: pre-wrap; font-size: 12px; overflow-wrap: anywhere; }
+.diff-file { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; background: var(--card); }
+.diff-file summary { padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.diff-lines { margin: 0; padding: 6px 0; overflow-x: auto; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+.dl { display: block; padding: 0 10px; white-space: pre; }
+.dl.add { background: var(--add); }
+.dl.del { background: var(--del); }
+.dl.hunk { color: var(--accent); }
+.dl.meta { color: var(--muted); }
+
 /* On a phone the tabs sit at the bottom, within reach of a thumb. */
 @media (max-width: 700px) {
   nav.tabs {
