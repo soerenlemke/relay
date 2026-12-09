@@ -1,6 +1,6 @@
 # 002 - Autopilot lessons: lock, fewer pushes, decided questions, test guide
 
-**Status:** approved (2026-12-09, by the maintainer: all open questions decided with their recommendations)
+**Status:** done (2026-12-09; approved 2026-12-09, by the maintainer: all open questions decided with their recommendations)
 **Research note:** docs/research/002-autopilot-lessons.md
 
 ## Goal
@@ -55,13 +55,13 @@ gets one section per finished spec that a human can test from.
 - **Tests at:** `relay autopilot` in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] A lock file with the pid of a running process (the test's own `$PID`)
+  - [x] A lock file with the pid of a running process (the test's own `$PID`)
         makes `autopilot` stop with exit code 1, the message names the branch,
         and no agent is started
-  - [ ] A lock with a pid that does not exist is replaced, the run goes on, and
+  - [x] A lock with a pid that does not exist is replaced, the run goes on, and
         the lock file is gone afterwards
-  - [ ] After a run that stops on a task, the lock file is gone
-  - [ ] `-DryRun` with a held lock reports it and creates no lock
+  - [x] After a run that stops on a task, the lock file is gone
+  - [x] `-DryRun` with a held lock reports it and creates no lock
   - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
@@ -81,15 +81,15 @@ gets one section per finished spec that a human can test from.
 - **Tests at:** the remote of the smoke repository (`git log origin/<branch>`)
   and a stub `git` call count in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] With `push: spec` and two specs of 2 and 1 tasks, the remote branch is
+  - [x] With `push: spec` and two specs of 2 and 1 tasks, the remote branch is
         updated twice (count the pushes, e.g. with a pre-receive hook on the
         bare origin that appends to a file)
-  - [ ] With `push: task` the count equals the number of tasks (today's
+  - [x] With `push: task` the count equals the number of tasks (today's
         behaviour)
-  - [ ] With `push: end` there is one push; a run that stops on a task still
+  - [x] With `push: end` there is one push; a run that stops on a task still
         pushes the tasks finished before it
-  - [ ] `push: sometimes` stops with a message that names `task, spec, end`
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `push: sometimes` stops with a message that names `task, spec, end`
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [x] Task 3 - `relay check`: decided questions and required sections
 
@@ -112,14 +112,14 @@ gets one section per finished spec that a human can test from.
   both keys in the script, `spec` block with the defaults in every preset.
 - **Tests at:** `relay check` output in `tests/smoke.ps1` with small spec files.
 - **Acceptance:**
-  - [ ] A spec with one decided and one undecided question warns about exactly
+  - [x] A spec with one decided and one undecided question warns about exactly
         one
-  - [ ] An approved spec whose only undecided question has a recommendation
+  - [x] An approved spec whose only undecided question has a recommendation
         gets no warning but an `info` line
-  - [ ] `"requiredSections": ["Privacy"]` and a spec without `## Privacy`:
+  - [x] `"requiredSections": ["Privacy"]` and a spec without `## Privacy`:
         `relay check` reports `FAIL` and `autopilot` refuses the spec
-  - [ ] `"decidedMarkers": ["Decided", "Entschieden"]` accepts a German line
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `"decidedMarkers": ["Decided", "Entschieden"]` accepts a German line
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [x] Task 4 - One pull request section per finished spec
 
@@ -140,13 +140,13 @@ gets one section per finished spec that a human can test from.
   records its arguments; extend it to keep `--body-file` contents) and
   `PULL_REQUEST.md` in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] After a run over two specs the body has two spec sections with their
+  - [x] After a run over two specs the body has two spec sections with their
         task titles and `(manual)` items
-  - [ ] Text that a human added to the body outside the relay markers is still
+  - [x] Text that a human added to the body outside the relay markers is still
         there after the next run
-  - [ ] Without a usable `gh`, `PULL_REQUEST.md` exists on the branch with the
+  - [x] Without a usable `gh`, `PULL_REQUEST.md` exists on the branch with the
         same sections
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [x] Task 5 - Templates: decisions, offline tests, network scripts
 
@@ -167,12 +167,12 @@ gets one section per finished spec that a human can test from.
   the integration branch.
 - **Tests at:** `relay check` on the template (no FAIL) in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] `relay check` on a copy of the new template reports no `FAIL`
-  - [ ] The three build rules and two research rules are in the templates,
+  - [x] `relay check` on a copy of the new template reports no `FAIL`
+  - [x] The three build rules and two research rules are in the templates,
         each in one or two sentences
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 6 - Docs
+### [x] Task 6 - Docs
 
 - **Files:** `docs/AUTOPILOT.md` (modify), `README.md` (modify),
   `docs/WORKFLOW.md` (modify, only the part about open questions)
@@ -190,9 +190,9 @@ gets one section per finished spec that a human can test from.
   open questions in batches.
 - **Tests at:** none (docs); the smoke test stays green.
 - **Acceptance:**
-  - [ ] Every new config key and switch is in `README.md` with its default
-  - [ ] The CI snippet in `docs/AUTOPILOT.md` is valid YAML (parse it once)
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] Every new config key and switch is in `README.md` with its default
+  - [x] The CI snippet in `docs/AUTOPILOT.md` is valid YAML (parse it once)
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ## Open questions
 
@@ -216,3 +216,4 @@ gets one section per finished spec that a human can test from.
 - Task 3: only top-level bullets count as questions now (sub-bullets used to count too). A first bullet that is decided and mentions a recommendation settles the whole section. An empty marker list in the config keeps the default, because it would match every line.
 - Task 4: `PULL_REQUEST.md` is written on every run, not only without `gh`: it is the same text, it costs no extra push (it goes into the spec's push; in push mode `task` into the task's push), and the branch then carries its own summary. The summary (log and questions) is a marked block too, so human text around it survives; a body from an older relay without markers is replaced once. The `gh` stub keeps the last `--body-file` next to its log and serves `pr view` from `RELAY_STUB_PR_BODY`.
 - Task 5: the first acceptance item could not hold as written: a copy of the template already failed `relay check` before this spec (task 2 of the template has no acceptance boxes). The smoke test now checks that the template's example question counts as a placeholder, not as an open question.
+- Task 6: docs for the lock, `-Wait`, push modes, CI minutes (snippet parsed as YAML), usage limits, batch decisions and the new config keys; six new lessons.

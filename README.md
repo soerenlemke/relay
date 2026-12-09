@@ -108,7 +108,13 @@ Running `install.ps1` again updates the managed files and keeps your config.
   "logging": { "enabled": false },
   "attribution": true,
   "run": { "maxRounds": 3 },
-  "copilot": { "excludedTools": ["run_dynamic_workflow"] }
+  "copilot": { "excludedTools": ["run_dynamic_workflow"] },
+  "autopilot": { "branch": "autopilot", "push": "spec", "staleLockHours": 24 },
+  "spec": {
+    "requiredSections": [],
+    "decidedMarkers": ["Decided"],
+    "recommendationMarkers": ["Recommendation"]
+  }
 }
 ```
 
@@ -130,6 +136,18 @@ Running `install.ps1` again updates the managed files and keeps your config.
   and moving the remaining should/optional findings into a follow-up task.
 - `copilot.excludedTools`: tools Copilot CLI should not even see
   (`--excluded-tools`). The default hides one that made small models loop.
+- `autopilot`: integration branch, feedback rounds, log folder and more, see
+  [docs/AUTOPILOT.md](docs/AUTOPILOT.md#configuration). `push` (default
+  `spec`) says when the branch goes to the remote: after every `task`, after
+  every `spec` or at the `end` of the run. `staleLockHours` (default 24): after
+  how long a lock from another machine counts as stale.
+- `spec.requiredSections` (default none): `## ` sections every spec must have,
+  e.g. `["Privacy"]`; `relay check` fails without them and autopilot refuses
+  the spec.
+- `spec.decidedMarkers` (default `["Decided"]`) and
+  `spec.recommendationMarkers` (default `["Recommendation"]`): words that mark
+  a decided open question and a recommendation. Add your own language, e.g.
+  `"Entschieden"` and `"Empfehlung"`.
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
@@ -255,7 +273,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 research "What do you want to build?"
 # read and approve the spec, commit and push
 .\scripts\relay.ps1 check 001                           # spec format, fields, large tasks
-.\scripts\relay.ps1 autopilot 004,007 -Branch mvp          # unattended run, draft PR to main
+.\scripts\relay.ps1 autopilot 004,007 -Branch mvp          # unattended run, draft PR to main (-Wait: queue behind a running one)
 .\scripts\relay.ps1 run 001                             # build, review, ship task by task
 .\scripts\relay.ps1 status                              # specs, progress, open worktrees
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
