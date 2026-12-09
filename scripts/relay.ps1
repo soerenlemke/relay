@@ -19,13 +19,14 @@
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
 #   .\scripts\relay.ps1 check 001                          check a spec before building
 #   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
+#   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -44,7 +45,9 @@ param(
     [string]$Branch = '',
     [switch]$DryRun,
     # For 'autopilot': wait for another run on the same branch instead of stopping.
-    [switch]$Wait
+    [switch]$Wait,
+    # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
+    [string]$Out = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -98,6 +101,14 @@ if ($config.spec) {
         # An empty marker list would match every line; keep the default then.
         if ($null -ne $config.spec.$key -and ($key -eq 'requiredSections' -or $values.Count -gt 0)) { $specRules[$key] = $values }
     }
+}
+# Dashboard (docs/AUTOPILOT.md#dashboard): branch, extra files, lines, refresh.
+$dashboard = @{ branch = ''; files = @(); lines = 15; refreshSeconds = 0 }
+if ($config.dashboard) {
+    foreach ($key in @('branch', 'lines', 'refreshSeconds')) {
+        if ($config.dashboard.$key) { $dashboard[$key] = $config.dashboard.$key }
+    }
+    if ($config.dashboard.files) { $dashboard.files = @($config.dashboard.files | Where-Object { $_ }) }
 }
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
@@ -1553,6 +1564,193 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
 }
 
 # ---------------------------------------------------------------------------
+# Dashboard: one self-contained HTML page with the state of the repository
+# ---------------------------------------------------------------------------
+
+function ConvertTo-HtmlText([string]$text) { return [System.Net.WebUtility]::HtmlEncode($text) }
+
+# Reads a file at a git ref; $null when it does not exist there.
+function Get-GitText([string]$ref, [string]$path) {
+    $r = Invoke-Quiet 'git' @('-C', $root, 'show', "${ref}:$path")
+    if ($r.code -ne 0) { return $null }
+    return $r.output
+}
+
+# Parses a spec text into number, title, status, task counts and next task.
+function Get-SpecSummary([string]$name, [string]$text) {
+    $lines = @($text -split "`r?`n")
+    $title = (($lines | Select-Object -First 1) -replace '^#\s*', '').Trim()
+    $status = ''
+    $statusLine = $lines | Where-Object { $_ -match '^\*\*Status:\*\*\s*(.+)$' } | Select-Object -First 1
+    if ($statusLine -match '^\*\*Status:\*\*\s*(.+)$') { $status = $Matches[1].Trim() }
+    $tasks = @($lines | Where-Object { $_ -match '^### \[(.)\] Task \d+\s+\S\s+.+$' })
+    $done = @($tasks | Where-Object { $_ -match '^### \[x\]' }).Count
+    $next = ''
+    $open = $tasks | Where-Object { $_ -match '^### \[ \] Task (\d+)\s+\S\s+(.+)$' } | Select-Object -First 1
+    if ($open -match '^### \[ \] Task (\d+)\s+\S\s+(.+)$') { $next = "Task $($Matches[1]): $($Matches[2].Trim())" }
+    $group = 'draft'
+    if ($tasks.Count -gt 0 -and $done -eq $tasks.Count) { $group = 'done' }
+    elseif ($status -match '^(done|finished|superseded|dropped|obsolete)') { $group = 'done' }
+    elseif ($done -gt 0) { $group = 'progress' }
+    elseif ($status -match '(approved|in progress)') { $group = 'approved' }
+    return [pscustomobject]@{ name = $name; number = (($name -split '-')[0]); title = $title; status = $status; done = $done; total = $tasks.Count; next = $next; group = $group }
+}
+
+# Last N non-empty lines of a text (Markdown headings skipped).
+function Get-TailLines([string]$text, [int]$count) {
+    if (-not $text) { return @() }
+    return @(@($text -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch '^#' }) | Select-Object -Last $count)
+}
+
+function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
+    $branch = [string]$autopilot.branch
+    if ($dashboard.branch) { $branch = [string]$dashboard.branch }
+    if ($branchArg) { $branch = $branchArg }
+    $out = Join-Path $root '.relay/dashboard.html'
+    if ($outArg) { $out = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $outArg)) }
+    $notes = New-Object System.Collections.Generic.List[string]
+
+    $fetch = Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin')
+    if ($fetch.code -ne 0) { $notes.Add("git fetch failed, showing the last known state: $($fetch.output)") }
+    $branchRef = "origin/$branch"
+    $hasBranch = (Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', $branchRef)).code -eq 0
+    $mainRef = "origin/$mainBranch"
+    if ((Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', $mainRef)).code -ne 0) { $mainRef = 'HEAD' }
+
+    # Specs: branch wins over main, main over the working tree.
+    $specs = [ordered]@{}
+    $folder = Join-Path $root 'docs/specs'
+    foreach ($file in @(Get-ChildItem $folder -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+-' })) {
+        $specs[$file.Name] = [System.IO.File]::ReadAllText($file.FullName)
+    }
+    $refs = @($mainRef)
+    if ($hasBranch) { $refs += $branchRef }
+    foreach ($ref in $refs) {
+        $list = Invoke-Quiet 'git' @('-C', $root, 'ls-tree', '--name-only', "${ref}:docs/specs")
+        if ($list.code -ne 0) { continue }
+        foreach ($name in @($list.output -split "`n" | Where-Object { $_ -match '^\d+-.*\.md$' })) {
+            $text = Get-GitText $ref "docs/specs/$name"
+            if ($null -ne $text) { $specs[$name] = $text }
+        }
+    }
+    $summaries = @($specs.Keys | Sort-Object | ForEach-Object { Get-SpecSummary ($_ -replace '\.md$', '') $specs[$_] })
+
+    $locks = @()
+    foreach ($file in @(Get-ChildItem (Join-Path $root '.relay') -Filter 'autopilot-*.lock' -ErrorAction SilentlyContinue)) {
+        $lock = Read-AutopilotLock $file.FullName
+        if (Test-AutopilotLockActive $lock) { $locks += $lock }
+    }
+
+    $logRef = $mainRef
+    if ($hasBranch) { $logRef = $branchRef } else { $notes.Add("Branch $branch not found on origin; log and commits are from $mainBranch.") }
+    $count = [int]$dashboard.lines
+    $logLines = Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/LOG.md") $count
+    $questionLines = Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/QUESTIONS.md") $count
+    $extra = @()
+    foreach ($path in @($dashboard.files)) {
+        $extra += [pscustomobject]@{ path = [string]$path; lines = (Get-TailLines (Get-GitText $logRef ([string]$path)) $count) }
+    }
+    $commits = @()
+    $log = Invoke-Quiet 'git' @('-C', $root, 'log', '-10', '--date=format:%Y-%m-%d %H:%M', '--format=%h|%ad|%s', $logRef)
+    if ($log.code -eq 0) { $commits = @($log.output -split "`n" | Where-Object { $_ }) }
+
+    $ci = $null
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $runs = Invoke-Quiet 'gh' @('run', 'list', '--branch', $branch, '--limit', '5', '--json', 'status,conclusion,displayTitle,createdAt,headSha', '--jq', '.[] | [.createdAt, .status, (.conclusion // ""), .headSha[0:7], .displayTitle] | join("|")')
+        if ($runs.code -eq 0) { $ci = @($runs.output -split "`n" | Where-Object { $_ }) }
+    }
+
+    # --- HTML ---------------------------------------------------------------
+    $h = New-Object System.Text.StringBuilder
+    function Add([string]$text) { [void]$h.Append($text) }
+    # The repository name from origin, not the folder (worktrees have other names).
+    $displayName = $repoName
+    $remoteUrl = Invoke-Quiet 'git' @('-C', $root, 'remote', 'get-url', 'origin')
+    if ($remoteUrl.code -eq 0 -and $remoteUrl.output.Trim()) { $displayName = (($remoteUrl.output.Trim() -replace '\.git$', '') -split '[/:]')[-1] }
+    $repoTitle = ConvertTo-HtmlText $displayName
+    $now = Get-Date -Format 'yyyy-MM-dd HH:mm'
+    Add "<!DOCTYPE html>`n<html lang=`"en`"><head><meta charset=`"utf-8`"><meta name=`"viewport`" content=`"width=device-width, initial-scale=1`">"
+    if ([int]$dashboard.refreshSeconds -gt 0) { Add "<meta http-equiv=`"refresh`" content=`"$([int]$dashboard.refreshSeconds)`">" }
+    Add "<title>relay - $repoTitle</title><style>"
+    Add ':root{--bg:#fafaf7;--fg:#1d1d1b;--muted:#6b6b66;--line:#e2e1db;--card:#fff;--accent:#2f6f5e;--warn:#a5531b;--ok:#2f6f5e;--bad:#b3261e;--bar:#e9e8e2}'
+    Add '@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe6;--muted:#9c9b94;--line:#2c2c2a;--card:#1f1f1d;--accent:#7fc4ad;--warn:#e3a06b;--ok:#7fc4ad;--bad:#f2867c;--bar:#2c2c2a}}'
+    Add '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}'
+    Add 'main{max-width:960px;margin:0 auto;padding:20px 16px 48px}h1{font-size:22px;margin:0 0 2px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 10px}'
+    Add '.sub{color:var(--muted);font-size:13px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:16px}'
+    Add '.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:22px}.stat span{color:var(--muted);font-size:12px}'
+    Add '.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:8px}.run{border-color:var(--accent)}'
+    Add '.spec{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center}.spec .t{font-weight:600}.spec .n{color:var(--muted);font-size:13px;grid-column:1/3}'
+    Add '.bar{grid-column:1/3;height:6px;background:var(--bar);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}'
+    Add '.count{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}ul.lines{list-style:none;margin:0;padding:0;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}ul.lines li{padding:4px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}'
+    Add '.note{color:var(--warn);font-size:13px}.ok{color:var(--ok)}.bad{color:var(--bad)}details summary{cursor:pointer;color:var(--muted);margin:8px 0}'
+    Add "</style></head><body><main>"
+    Add "<h1>$repoTitle</h1><div class=`"sub`">relay dashboard &middot; branch $(ConvertTo-HtmlText $branch) &middot; generated $now</div>"
+    foreach ($n in $notes) { Add "<p class=`"note`">$(ConvertTo-HtmlText $n)</p>" }
+
+    $tasksTotal = ($summaries | Measure-Object -Property total -Sum).Sum
+    $tasksDone = ($summaries | Measure-Object -Property done -Sum).Sum
+    if (-not $tasksTotal) { $tasksTotal = 0; $tasksDone = 0 }
+    $groups = [ordered]@{ progress = 'In progress'; approved = 'Approved, not started'; draft = 'Draft'; done = 'Done' }
+    Add "<div class=`"stats`">"
+    Add "<div class=`"stat`"><b>$tasksDone/$tasksTotal</b><span>tasks done</span></div>"
+    foreach ($g in $groups.Keys) { Add "<div class=`"stat`"><b>$(@($summaries | Where-Object { $_.group -eq $g }).Count)</b><span>$($groups[$g])</span></div>" }
+    Add "</div>"
+
+    Add "<h2>Running</h2>"
+    if ($locks.Count -eq 0) { Add "<div class=`"card`">No autopilot run holds a lock on this machine.</div>" }
+    foreach ($l in $locks) { Add "<div class=`"card run`">Autopilot on <b>$(ConvertTo-HtmlText ([string]$l.branch))</b> since $(ConvertTo-HtmlText ([string]$l.started)) (pid $([int]$l.pid), $(ConvertTo-HtmlText ([string]$l.host)))</div>" }
+
+    foreach ($g in $groups.Keys) {
+        $items = @($summaries | Where-Object { $_.group -eq $g })
+        if ($items.Count -eq 0) { continue }
+        if ($g -eq 'done') { Add "<h2>$($groups[$g])</h2><details><summary>$($items.Count) specs</summary>" } else { Add "<h2>$($groups[$g])</h2>" }
+        foreach ($sp in $items) {
+            $pct = 0; if ($sp.total -gt 0) { $pct = [int](100 * $sp.done / $sp.total) }
+            $detail = ConvertTo-HtmlText $sp.status
+            if ($sp.next -and $g -ne 'done') { $detail = "next: " + (ConvertTo-HtmlText $sp.next) + " &middot; " + $detail }
+            Add "<div class=`"card spec`"><span class=`"t`">$(ConvertTo-HtmlText $sp.title)</span><span class=`"count`">$($sp.done)/$($sp.total)</span><div class=`"bar`"><i style=`"width:$pct%`"></i></div><span class=`"n`">$detail</span></div>"
+        }
+        if ($g -eq 'done') { Add "</details>" }
+    }
+
+    $sections = @(
+        [pscustomobject]@{ title = "Autopilot log ($($autopilot.logDir)/LOG.md)"; lines = $logLines },
+        [pscustomobject]@{ title = "Open questions ($($autopilot.logDir)/QUESTIONS.md)"; lines = $questionLines }
+    )
+    foreach ($e in $extra) { $sections += [pscustomobject]@{ title = $e.path; lines = $e.lines } }
+    foreach ($sec in $sections) {
+        Add "<h2>$(ConvertTo-HtmlText $sec.title)</h2><div class=`"card`">"
+        if (@($sec.lines).Count -eq 0) { Add "<span class=`"sub`">nothing yet</span>" }
+        else { Add "<ul class=`"lines`">"; foreach ($line in @($sec.lines)) { Add "<li>$(ConvertTo-HtmlText $line)</li>" }; Add "</ul>" }
+        Add "</div>"
+    }
+
+    Add "<h2>Commits on $(ConvertTo-HtmlText ($logRef -replace '^origin/', ''))</h2><div class=`"card`"><ul class=`"lines`">"
+    foreach ($c in $commits) { $p = $c -split '\|', 3; Add "<li>$(ConvertTo-HtmlText $p[1]) &middot; $(ConvertTo-HtmlText $p[0]) &middot; $(ConvertTo-HtmlText $p[2])</li>" }
+    Add "</ul></div>"
+
+    Add "<h2>CI</h2><div class=`"card`">"
+    if ($null -eq $ci) { Add "<span class=`"sub`">CI runs are not available (no logged-in GitHub CLI).</span>" }
+    elseif ($ci.Count -eq 0) { Add "<span class=`"sub`">No CI runs on this branch.</span>" }
+    else {
+        Add "<ul class=`"lines`">"
+        foreach ($c in $ci) {
+            $p = $c -split '\|', 5
+            $state = $p[2]; if (-not $state) { $state = $p[1] }
+            $cls = ''; if ($state -eq 'success') { $cls = 'ok' } elseif ($state -match 'failure|cancelled|timed_out') { $cls = 'bad' }
+            Add "<li><span class=`"$cls`">$(ConvertTo-HtmlText $state)</span> &middot; $(ConvertTo-HtmlText $p[0]) &middot; $(ConvertTo-HtmlText $p[3]) &middot; $(ConvertTo-HtmlText $p[4])</li>"
+        }
+        Add "</ul>"
+    }
+    Add "</div></main></body></html>`n"
+
+    $dir = Split-Path $out -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($out, $h.ToString(), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Dashboard written to $out ($($summaries.Count) specs, $tasksDone/$tasksTotal tasks done)."
+}
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 
@@ -1571,4 +1769,5 @@ switch ($Command) {
     'log'      { Invoke-RelayLog $Last }
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
     'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
+    'dashboard' { Invoke-RelayDashboard $Branch $Out }
 }

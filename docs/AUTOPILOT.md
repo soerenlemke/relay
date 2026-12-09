@@ -113,6 +113,40 @@ gone. Without `-Wait` it stops with exit code 1. A lock whose process no
 longer runs is replaced with a warning. Do not rely on "no commit for a while"
 to decide that a run is finished: a long task can be silent for an hour.
 
+## Dashboard
+
+`relay dashboard` writes one HTML page with the state of the repository:
+active runs (locks), every spec with its progress and next task, the last
+lines of `LOG.md` and `QUESTIONS.md` on the integration branch, extra files
+from `dashboard.files`, the last commits and, with a logged-in GitHub CLI, the
+last CI runs. It is a static file without scripts; it works on a phone.
+
+```powershell
+.\scripts\relay.ps1 dashboard -Out .relay/dashboard.html   # open it in a browser
+```
+
+On a server, let a timer write it into a folder that the web server serves,
+and protect that folder with a password (the page shows spec titles, log lines
+and questions):
+
+```bash
+# cron: every five minutes
+*/5 * * * * cd /srv/my-repo && pwsh -NoProfile -File scripts/relay.ps1 dashboard -Out /var/www/relay/index.html >/dev/null 2>&1
+```
+
+```caddyfile
+relay.example.org {
+	basic_auth {
+		# caddy hash-password --plaintext '...'
+		soeren $2a$14$...
+	}
+	root * /var/www/relay
+	file_server
+}
+```
+
+Set `"dashboard": { "refreshSeconds": 300 }` so an open page reloads itself.
+
 ## CI minutes
 
 On a private repository every push to a branch with an open pull request runs

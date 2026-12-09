@@ -114,7 +114,8 @@ Running `install.ps1` again updates the managed files and keeps your config.
     "requiredSections": [],
     "decidedMarkers": ["Decided"],
     "recommendationMarkers": ["Recommendation"]
-  }
+  },
+  "dashboard": { "branch": "", "files": [], "lines": 15, "refreshSeconds": 0 }
 }
 ```
 
@@ -148,6 +149,12 @@ Running `install.ps1` again updates the managed files and keeps your config.
   `spec.recommendationMarkers` (default `["Recommendation"]`): words that mark
   a decided open question and a recommendation. Add your own language, e.g.
   `"Entschieden"` and `"Empfehlung"`.
+- `dashboard`: for `relay dashboard`. `branch` (default: `autopilot.branch`)
+  is the branch whose progress, log and commits the page shows; `files` (default
+  none) are more files on that branch whose last lines appear, e.g. a project
+  log; `lines` (default 15) is how many lines of each; `refreshSeconds`
+  (default 0, off) makes the browser reload the page. See
+  [docs/AUTOPILOT.md](docs/AUTOPILOT.md#dashboard).
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
@@ -276,6 +283,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 autopilot 004,007 -Branch mvp          # unattended run, draft PR to main (-Wait: queue behind a running one)
 .\scripts\relay.ps1 run 001                             # build, review, ship task by task
 .\scripts\relay.ps1 status                              # specs, progress, open worktrees
+.\scripts\relay.ps1 dashboard -Out .relay/dashboard.html  # the same and more as one HTML page
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
 .\scripts\relay.ps1 retro                               # improve the agent setup
 ```

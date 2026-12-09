@@ -546,6 +546,23 @@ try {
     Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
+    # --- dashboard ----------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# dashboard'
+    $evilSpec = Join-Path $repo 'docs/specs/012-evil.md'
+    [System.IO.File]::WriteAllText($evilSpec, "# 012 - <script>alert(1)</script>`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - Plan it`n", $utf8)
+    $page = Join-Path $tmp 'dashboard.html'
+    $out = (& $relay dashboard -Out $page 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check (Test-Path $page) "dashboard: page written ($out)"
+    $html = Read-Text $page
+    Check ($html -match '004 - Auto</span><span class="count">2/2') 'dashboard: spec 004 done 2/2 from the autopilot branch'
+    Check ($html -match 'next: Task 1: Never good') 'dashboard: open spec with its next task'
+    Check ($html -match '004-t2 - checks ok') 'dashboard: log line of the autopilot branch'
+    Check ($html -match '007-t1: stopped') 'dashboard: open question'
+    Check ($html -match '&lt;script&gt;alert\(1\)&lt;/script&gt;' -and $html -notmatch '<script>') 'dashboard: titles are HTML-encoded'
+    Check ($html -match 'CI runs are not available') 'dashboard: no CI without a usable gh'
+    Remove-Item $evilSpec
+
     # --- provider grok ---------------------------------------------------------------
     Write-Host ''
     Write-Host '# provider grok'
