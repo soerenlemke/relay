@@ -292,6 +292,13 @@ See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 For unattended runs on an integration branch (`relay autopilot`), see
 [docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental).
 
+**relay board.** `board/` is an optional web service for teams: the state
+live in the browser (runs, queue, specs, gates, questions, results) and every
+human decision as a click (approve a gate, answer a question, queue a spec,
+the emergency brake, approve a spec, tick manual checks). Logins come from
+password hashes or the company's login proxy; only maintainers act. It needs
+Node 24. See [docs/BOARD.md](docs/BOARD.md).
+
 ## GitHub Enterprise
 
 relay works with Copilot alone on GitHub Enterprise (Server or Cloud with data

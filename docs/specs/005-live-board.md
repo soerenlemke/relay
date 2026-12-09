@@ -272,7 +272,7 @@ channel always agree.
   - [ ] (manual) Behind oauth2-proxy with a trusted address: the person from
         the header is shown, a viewer sees no buttons
 
-### [ ] Task 11 - Docs
+### [x] Task 11 - Docs
 
 - **Files:** `README.md` (modify), `docs/BOARD.md` (create),
   `docs/AUTOPILOT.md` (modify)
@@ -283,8 +283,8 @@ channel always agree.
   what stays a human decision. README and AUTOPILOT link to it.
 - **Tests at:** none (docs).
 - **Acceptance:**
-  - [ ] Every `RELAY_BOARD_*` variable is in `docs/BOARD.md` with its default
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] Every `RELAY_BOARD_*` variable is in `docs/BOARD.md` with its default
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ## Open questions
 
@@ -319,3 +319,4 @@ channel always agree.
 - Task 8: Specs list with group filter and title search; spec view with live status, tasks and acceptance items, open questions with recommendation and decided state, the full text rendered by markdown-it with `html: false` (new dependency as named, plus @types/markdown-it), and for drafts the decision box (prefilled, editable) with "Approve spec" after a confirmation. `GET /api/spec/<NNN>` reads the spec named in the state from `origin/<main>` (else `<main>`) with git show, no shell, at most 1 MB. markdown-it's table alignment is a style attribute that the CSP drops. Outside the file list: `src/web/markdown.ts`, tests, `src/server/app.ts`, `src/web/App.tsx` (route), `styles.css`, e2e setup and fixtures (a git repository with the fixture specs), the stub (spec-approve changes its state), package files.
 - Task 9: Results per spec with finished tasks (finished specs first): commit, rounds, minutes and cost from the run record, a link to the diff, the "Try it" checklist of the (manual) items stored in `.relay/board/checks.json` with person and time (maintainers tick, everyone sees), the pull request link. `GET /api/diff/<sha>` serves only commits whose full id relay state lists, with `git show --stat --patch --no-ext-diff --no-textconv`, cut at 1 MB, killed after 20 s; the diff view renders a file's lines only while it is open. Limits: relay state lists the last 30 commits, older tasks have no diff link; ticks are keyed by the item's place in its task. Outside the file list: `src/server/app.ts`, `src/web/App.tsx`, `styles.css`, e2e setup and fixtures, tests.
 - Task 10: `board/Dockerfile` (build stage, then Node 24 slim with PowerShell, git and the GitHub CLI for git fetch credentials from GH_TOKEN, user uid 10001 like the runner, health check on /health); `server/compose.yaml` with service `board` in profile `board`, ports `${RELAY_BOARD_BIND:-127.0.0.1}:${RELAY_BOARD_PORT:-8080}:8080`, settings from `server/.env` and secrets from a board-only file (`/etc/relay/board.env`, not the runner's file with agent keys), no capabilities; `server/.env.example` is created (spec 004 task 7 that would have made it was not built); CI job `board` runs lint, typecheck, unit tests, build, Playwright, `docker compose config` and `docker build`. Docker has no daemon here: building and running the image stay manual. Outside the file list: `board/.dockerignore`, root `.gitignore` (server/.env).
+- Task 11: `docs/BOARD.md` with what the board shows and does, roles, every `RELAY_BOARD_*` variable with its default (plus RELAY_REPO, RELAY_CMD and the Compose-only RELAY_BOARD_ENV_FILE and RELAY_WORK_DIR), start commands with the stub and with a real repository, setups for one person, a server behind Caddy (RELAY_BOARD_ORIGIN and RELAY_BOARD_TRUSTED_PROXY are needed there) and a company with oauth2-proxy, the audit log, the human decisions and the limits; README and AUTOPILOT link to it.

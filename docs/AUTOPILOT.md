@@ -147,6 +147,10 @@ relay.example.org {
 
 Set `"dashboard": { "refreshSeconds": 300 }` so an open page reloads itself.
 
+For a live page with buttons (approve gates, answer questions, queue specs,
+emergency brake) and logins for a team, use the relay board instead:
+[BOARD.md](BOARD.md).
+
 ## CI minutes
 
 On a private repository every push to a branch with an open pull request runs
