@@ -197,7 +197,7 @@ dashboard shows.
         bind address
   - [ ] (manual) Without the profile, no dashboard port is open
 
-### [ ] Task 8 - Docs
+### [x] Task 8 - Docs
 
 - **Files:** `docs/AUTOPILOT.md` (modify), `docs/WORKFLOW.md` (modify),
   `README.md` (modify)
@@ -206,8 +206,8 @@ dashboard shows.
   stand), merge to `main`, stop. The new config keys with defaults.
 - **Tests at:** none (docs).
 - **Acceptance:**
-  - [ ] Every new config key and command is in `README.md` with its default
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] Every new config key and command is in `README.md` with its default
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ## Open questions
 
@@ -247,3 +247,4 @@ dashboard shows.
 - Task 5: one JSON line per task in `<logDir>/runs.jsonl` (run id, branch, spec, task, start, end, minutes, builds, rounds, models, gates, result, reason, costUsd, inputTokens, outputTokens), written with the task commit or with the stop note; unattended Claude Code calls use `--output-format json`, relay reads the answer from `result` and adds `total_cost_usd` and usage tokens (this also feeds budget.maxCostUsd); other providers leave cost and tokens null. A task resumed after a gate has a "gate" and a "shipped" line with the same builds and rounds. The static dashboard shows the last five runs. Outside the file list: `tests/stubs/agent-stub.ps1` answers in Claude's JSON format when `--output-format json` is passed.
 - Task 6: image `relay-runner` on node:24-bookworm-slim with PowerShell 7.5.4, gh and the agent CLIs from `AGENT_CLIS` (pinned versions), user uid 10001; the parent folder is the volume (`/work`, repository at `/work/repo`) because relay puts worktrees next to the repository; the service runs one container per run (`--init`, no capabilities, env file) with `queue run` and always the dashboard after it (ExecStopPost), exit codes 3 and 4 count as success. Building and running stay manual (no Docker here). A killed run blocks the queue for `staleLockHours`: documented, see docs/autopilot/QUESTIONS.md.
 - Task 7: not built, superseded by spec 005 Task 10 (decision of 2026-12-09); ticked so autopilot and the board skip it, its acceptance items stay open on purpose.
+- Task 8: "Server mode" in docs/AUTOPILOT.md (what stays with a person, queue, gates, question channel, budgets and stop switch, run record, exit codes, the commands for people and the board), a section in docs/WORKFLOW.md, and every new config key and command with its default in README.md; the live board is in docs/BOARD.md (spec 005, which replaced task 7).

@@ -115,7 +115,10 @@ Running `install.ps1` again updates the managed files and keeps your config.
     "decidedMarkers": ["Decided"],
     "recommendationMarkers": ["Recommendation"]
   },
-  "dashboard": { "branch": "", "files": [], "lines": 15, "refreshSeconds": 0 }
+  "dashboard": { "branch": "", "files": [], "lines": 15, "refreshSeconds": 0 },
+  "gates": [{ "name": "dependencies", "paths": ["package.json", "package-lock.json"] }],
+  "budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 },
+  "notify": { "command": "", "answerHours": 12, "maintainers": [] }
 }
 ```
 
@@ -155,6 +158,23 @@ Running `install.ps1` again updates the managed files and keeps your config.
   log; `lines` (default 15) is how many lines of each; `refreshSeconds`
   (default 0, off) makes the browser reload the page. See
   [docs/AUTOPILOT.md](docs/AUTOPILOT.md#dashboard).
+
+- `gates` (default none; the presets ship dependency manifests and lock
+  files (except `generic`), CI workflows, migrations and paths with `auth`, `security` or
+  `crypto`): a task whose diff touches one of these globs waits for
+  `relay approve` before it is committed. See
+  [docs/AUTOPILOT.md](docs/AUTOPILOT.md#gates).
+- `budget` (defaults 0 = no limit for every key; the presets set
+  `maxTasks` 30, `maxMinutes` 600, `maxPushes` 20, `maxCostUsd` 0): limits per
+  autopilot run, checked before each task; `maxCostUsd` counts only what the
+  agent reports.
+- `notify.command` (default empty): gets every message of an autopilot run
+  (stops, gates, questions) on standard input, e.g. a `curl` to ntfy.
+  `notify.answerHours` (default 12): how long an open question of a spec
+  waits for an answer before its recommendation is built (only in runs with
+  a question channel). `notify.maintainers` (default: the repository owner):
+  GitHub logins whose `/relay` comments in a job's issue count. See
+  [docs/AUTOPILOT.md](docs/AUTOPILOT.md#question-channel).
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
@@ -286,7 +306,20 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 dashboard -Out .relay/dashboard.html  # the same and more as one HTML page
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
 .\scripts\relay.ps1 retro                               # improve the agent setup
+.\scripts\relay.ps1 queue add '004,007' -Branch mvp       # server mode: queue a run (queue, queue run, queue remove <id>)
+.\scripts\relay.ps1 approve 004-t2 [-By name]             # open a gate that waits for a person
+.\scripts\relay.ps1 answer 004-t2 "text" [-By name]       # answer an open question
+.\scripts\relay.ps1 spec-approve 007 -Decision "..." [-By "Name <mail>"]   # approve a draft spec on main
+.\scripts\relay.ps1 stop [-Clear]                         # emergency stop before the next task
+.\scripts\relay.ps1 state -Json                           # the state as JSON (for the board)
 ```
+
+Options of these commands: `-By` (default: `git config user.name`) names the
+person; `-Branch` (default: `autopilot.branch`, for `answer` the branch of
+the spec's queue job) the integration branch; `-Clear` removes the stop
+switch; `-Json` prints the state as JSON. Exit codes of runs: 3 at a gate, 4
+at a budget or the stop switch. Server mode is described in
+[docs/AUTOPILOT.md](docs/AUTOPILOT.md#server-mode).
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 For unattended runs on an integration branch (`relay autopilot`), see
