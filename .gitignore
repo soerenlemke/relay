@@ -1,0 +1,2 @@
+# Local settings of the board service (copy of server/.env.example), may hold secrets.
+server/.env

@@ -82,6 +82,22 @@ Builds all open tasks of approved specs without you on an integration branch,
 with checks, review verdicts and feedback rounds, and keeps a draft pull
 request to main. See [AUTOPILOT.md](AUTOPILOT.md).
 
+## On a server: queue, gates, questions
+
+```powershell
+.\scripts\relay.ps1 queue add '004,007' -Branch mvp   # a timer calls: relay queue run
+.\scripts\relay.ps1 approve 004-t2                  # a gate waits for you
+.\scripts\relay.ps1 answer 004-t2 "text"            # an open question
+.\scripts\relay.ps1 stop                            # emergency stop; stop -Clear goes on
+```
+
+A timer works off the queue; risky changes stop at a gate until you approve
+them; questions reach you in the job's GitHub issue or by a notify command;
+budgets limit every run. What stays with you: approve specs, open gates,
+answer questions (or let the recommendation stand), merge to `main`, stop.
+See [AUTOPILOT.md](AUTOPILOT.md#server-mode), the server setup in
+[server/README.md](../server/README.md) and the board in [BOARD.md](BOARD.md).
+
 ## Overview and checks
 
 ```powershell

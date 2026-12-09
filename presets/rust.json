@@ -58,5 +58,12 @@
     "files": [],
     "lines": 15,
     "refreshSeconds": 0
-  }
+  },
+  "budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 },
+  "gates": [
+    { "name": "dependencies", "paths": ["Cargo.toml", "Cargo.lock"] },
+    { "name": "ci", "paths": [".github/workflows/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile"] },
+    { "name": "migrations", "paths": ["**/migrations/**"] },
+    { "name": "security", "paths": ["**/*auth*", "**/*auth*/**", "**/*security*", "**/*security*/**", "**/*crypto*", "**/*crypto*/**"] }
+  ]
 }

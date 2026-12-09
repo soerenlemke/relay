@@ -147,6 +147,163 @@ relay.example.org {
 
 Set `"dashboard": { "refreshSeconds": 300 }` so an open page reloads itself.
 
+For a live page with buttons (approve gates, answer questions, queue specs,
+emergency brake) and logins for a team, use the relay board instead:
+[BOARD.md](BOARD.md).
+
+## Server mode
+
+relay can run on a server without a chat session or a person at the
+keyboard: a timer works off a queue of runs, risky changes stop at a gate,
+questions reach you on your phone, every run has limits and an emergency
+stop, and every task leaves a record. The setup of a server (container,
+systemd timer, secrets) is in [server/README.md](../server/README.md); the
+live board for a team is in [BOARD.md](BOARD.md).
+
+### What stays with a person
+
+- **Approve the spec**: only approved specs are built (`**Status:**
+  approved` on `main`, or `relay spec-approve` / the board).
+- **Open gates**: a task whose diff touches a gated path waits until a
+  person approves it. Gates never open by themselves.
+- **Answer questions**, or let the recommendation stand: an undecided open
+  question of a spec is asked first and built with its recommendation after
+  `notify.answerHours`.
+- **Merge to `main`**: relay never does; the run ends with a draft pull
+  request.
+- **Stop**: the emergency stop (`relay stop`, `/relay stop`, the board's
+  brake) ends a run before its next task.
+
+### Queue
+
+```powershell
+.\scripts\relay.ps1 queue add '004,007' -Branch mvp   # one job, waits in .relay/queue.json
+.\scripts\relay.ps1 queue                            # list: id, state, branch, specs
+.\scripts\relay.ps1 queue run                        # runs the oldest open job, one per call
+.\scripts\relay.ps1 queue remove 3                   # drops a waiting job
+```
+
+A timer calls `queue run` every few minutes. Each call runs at most one job
+(an autopilot run with its lock) and sets its state: `waiting`, `running`,
+`done`, `stopped` (the reason is kept) or `gate`. While a run holds a lock, or
+a job's process is still alive, `queue run` starts nothing. A job at a gate,
+or one that waits for answers, blocks the queue: later jobs could build on
+code that still changes. Quote the spec list in PowerShell (`'004,007'`),
+otherwise it becomes two numbers. A `stopped` job is not run again: fix the
+cause, then `queue add` the specs once more (the run goes on with the first
+unticked task). `queue list` is the same as `queue`.
+
+### Gates
+
+```json
+"gates": [
+  { "name": "dependencies", "paths": ["package.json", "package-lock.json"] },
+  { "name": "ci", "paths": [".github/workflows/**"] }
+]
+```
+
+Paths are globs as in `.gitignore`: `*` and `?` stay in one folder, `**`
+crosses folders, a pattern without `/` matches the file name in any folder,
+and a trailing `/` means the whole folder. Renames count with both names.
+After the review says ship and before the commit, the task's changed files
+are compared with the gates. A hit:
+
+- keeps the worktree, writes `- 004-t2: gate <name> (<files>): waiting for
+  approval` to `QUESTIONS.md` and pushes it,
+- sets the job to `gate` and ends the run with exit code 3 (not 1).
+
+`relay approve 004-t2` (or `/relay approve 004-t2` in the job's issue, or the
+board) records the approval in `.relay/approvals.json`. The next run commits
+that task without building it again, then goes on. An approval belongs to
+the gate it was given for; a new gate on the same task needs a new one.
+Presets ship default gates: dependency manifests and lock files, CI
+workflows, migrations, and paths with `auth`, `security` or `crypto`.
+Without `gates` in the config nothing is gated.
+
+### Question channel
+
+With a logged-in GitHub CLI, every queue job gets one issue "relay: <branch>
+<specs>" (label `relay`). Stops, gates and new open questions are posted
+there as comments, and the issue is closed when the job is done. Before each
+task relay reads new comments by the repository owner (or `notify.maintainers`)
+and acts on lines like:
+
+- `/relay approve 004-t2`: opens a gate,
+- `/relay answer 004-t2 <text>`: adds the answer to `QUESTIONS.md` and to the
+  build of that spec,
+- `/relay stop`: sets the stop switch.
+
+Comments by other people, and relay's own comments, are never read as
+commands. `notify.command` gets every message on standard input, for example
+a push message with ntfy: `"command": "curl -s -d @- https://ntfy.sh/<long
+random topic>"`. relay splits it at spaces (quotes are not supported; put
+anything longer into a script), runs it without a shell and never stores credentials;
+on Windows PowerShell 5.1 write `curl.exe`, since `curl` is an alias there.
+For a repository owned by an organisation, list the people in
+`notify.maintainers` (the owner is then the organisation).
+
+Without `gh`, everything works through `relay approve`, `relay answer` and
+`QUESTIONS.md`.
+
+Open questions: in a run with a channel (an issue or a notify command), an
+open question of the spec without a decided marker is asked once before the
+spec's first task. The run then ends with exit code 0 and the job waits until
+an answer for the spec arrives (any answer ends the wait) or
+`notify.answerHours` have passed; then the recommendation is built and
+`QUESTIONS.md` says so. A gate never opens this way. Without a channel,
+nothing waits, as before.
+
+### Budgets and the stop switch
+
+```json
+"budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 }
+```
+
+Checked before each task; 0 (or a missing key) means no limit. When one is
+reached the run stops cleanly: the reason goes to `QUESTIONS.md`, the summary
+is written, the branch is pushed (this last push may go past `maxPushes`, so
+no finished work stays local) and the run ends with exit code 4; a queue job
+becomes `stopped`. `maxCostUsd` counts only what the agent reports (Claude
+Code's JSON output); no estimates.
+
+`relay stop` writes `.relay/STOP`: a run stops before its next task (exit
+code 4) and `queue run` does nothing until `relay stop -Clear`. A queue job
+stopped by the switch stays `waiting` and goes on after `-Clear`.
+
+### Run record
+
+Every task appends one JSON line to `runs.jsonl` in `autopilot.logDir`
+(default `docs/autopilot`) on the integration branch: run id, branch, spec,
+task, start, end, minutes, builds, feedback rounds, models, gates hit, result
+(`shipped`, `stopped`, `gate`), reason and, where
+the agent reports them, cost and tokens. `relay dashboard` and the board
+show the last runs with their sums.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done, or nothing to do, or waiting for answers |
+| 1 | a task stopped (checks or review still failing), or an error |
+| 3 | a task waits at a gate |
+| 4 | a budget is reached or the stop switch is set |
+
+### Commands for people and the board
+
+```powershell
+.\scripts\relay.ps1 approve 004-t2 -By "Ann"                       # open a waiting gate
+.\scripts\relay.ps1 answer 004-t2 "Use port 9090" -By "Ann"         # answer an open question
+.\scripts\relay.ps1 spec-approve 007 -Decision "All open questions with their recommendation" -By "Ann <ann@example.com>"
+.\scripts\relay.ps1 stop [-Clear] [-By "Ann"]                       # emergency stop
+.\scripts\relay.ps1 state -Json                                     # everything as one JSON object (board/STATE.md)
+```
+
+`spec-approve` checks the spec (`relay check` without FAIL), sets the status
+line and a `Decided` bullet, commits on `main` with the person as author and
+pushes; it refuses a dirty main folder or an approved spec. `-By` defaults
+to `git config user.name`; names must be one plain line. A value that starts
+with `-` needs the colon form, e.g. `-Decision:-x`.
+
 ## CI minutes
 
 On a private repository every push to a branch with an open pull request runs

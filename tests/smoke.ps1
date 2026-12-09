@@ -473,6 +473,37 @@ try {
     Check ($prBody -match '<!-- relay:spec 005 -->' -and $prBody -match '## 005 - Next') 'autopilot: PR section for spec 005'
     $prFile = (Invoke-Git show origin/autopilot:docs/autopilot/PULL_REQUEST.md) -join "`n"
     Check ($prFile -match '## 004 - Auto' -and $prFile -match '## 005 - Next') 'autopilot: PULL_REQUEST.md on the branch has the spec sections'
+    $runLines = @(Invoke-Git show origin/autopilot:docs/autopilot/runs.jsonl | Where-Object { $_ })
+    $runRecs = @($runLines | ForEach-Object { $_ | ConvertFrom-Json })
+    Check ($runRecs.Count -eq 3) "run record: one line per task ($($runRecs.Count))"
+    $first = $runRecs[0]
+    $fields = @('run', 'spec', 'task', 'start', 'end', 'minutes', 'builds', 'rounds', 'models', 'gates', 'result', 'costUsd', 'inputTokens', 'outputTokens')
+    Check (@($fields | Where-Object { $first.PSObject.Properties.Name -notcontains $_ }).Count -eq 0) "run record: all fields ($($runLines[0]))"
+    Check ($first.spec -eq '004' -and [int]$first.task -eq 1 -and [int]$first.builds -eq 1 -and $first.result -eq 'shipped' -and $first.models.review -eq 'claude/sonnet') 'run record: spec, task, builds, result and models'
+    Check ([double]$first.costUsd -eq 0.01 -and [long]$first.inputTokens -eq 105 -and [long]$first.outputTokens -eq 20) 'run record: cost and tokens from the Claude JSON output'
+    Check (@($runRecs | ForEach-Object { $_.run } | Select-Object -Unique).Count -eq 1) 'run record: the tasks of one run share its id'
+
+    # relay state -Json: one JSON object on stdout, nothing else.
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $stateText = (& $psExe -NoProfile -File $relay state -Json 2>$null) -join "`n"; $stateCode = $LASTEXITCODE } finally { $ErrorActionPreference = $oldEap }
+    $state = $null
+    try { $state = $stateText | ConvertFrom-Json } catch { }
+    Check ($stateCode -eq 0 -and $null -ne $state) "state -Json: stdout parses as JSON ($($stateText.Length) chars)"
+    $fieldsState = @('generated', 'repo', 'branch', 'mainBranch', 'notes', 'locks', 'stop', 'queue', 'specs', 'gates', 'questions', 'log', 'runs', 'commits', 'ci', 'pr')
+    Check ($state -and @($fieldsState | Where-Object { $state.PSObject.Properties.Name -notcontains $_ }).Count -eq 0) 'state -Json: all top-level fields'
+    $s004 = @($state.specs) | Where-Object { $_.number -eq '004' }
+    Check ($s004 -and @($s004.tasks | Where-Object { $_.done }).Count -eq 2 -and $s004.title -eq '004 - Auto') 'state: spec 004 with two done tasks'
+    Check ($s004 -and @($s004.tasks[0].acceptance | Where-Object { $_.manual -and $_.text -eq 'look at it' }).Count -eq 1) 'state: an acceptance item with manual true'
+    Check (@($state.log | Where-Object { $_ -match '004-t2 - checks ok' }).Count -ge 1) 'state: a log line'
+    Check (@($state.commits | Where-Object { $_.spec -eq '004' -and $_.task -eq 2 }).Count -eq 1) 'state: a commit with spec 004 and task 2'
+    Check (@($state.questions | Where-Object { $_.spec -eq '004' -and $_.task -eq 1 -and $_.text -match 'open acceptance item' }).Count -ge 1) 'state: QUESTIONS.md lines with spec and task'
+    Check (@($state.runs).Count -eq 3 -and $state.branch -eq 'autopilot') 'state: runs from runs.jsonl'
+    $wrapSpec = Join-Path $repo 'docs/specs/028-wrap.md'
+    [System.IO.File]::WriteAllText($wrapSpec, "# 028 - Wrap`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - Wrapped`n`n- **Files:** ``a.txt`` (create)`n- **Do:** it`n- **Acceptance:**`n  - [ ] (manual) a long item that`n        goes on here`n  - [ ] short`n", $utf8)
+    $wState = (& $relay state -Json) -join "`n" | ConvertFrom-Json
+    Remove-Item $wrapSpec
+    $wItems = @((@($wState.specs) | Where-Object { $_.number -eq '028' }).tasks[0].acceptance)
+    Check ($wItems.Count -eq 2 -and $wItems[0].text -eq 'a long item that goes on here' -and $wItems[0].manual -and $wItems[1].text -eq 'short') "state: a wrapped acceptance item is joined ($($wItems | ForEach-Object { $_.text }))"
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $humanBody = Join-Path $tmp 'pr-body.md'
@@ -546,6 +577,369 @@ try {
     Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
+    # --- queue ----------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# queue'
+    # One-task specs; the stub build writes task1.txt, which main already has.
+    function New-OneTaskSpec([string]$number, [string]$title) {
+        $text = "# $number - $title`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - $title step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+        [System.IO.File]::WriteAllText((Join-Path $repo "docs/specs/$number-$($title.ToLower()).md"), $text, $utf8)
+    }
+    New-OneTaskSpec '013' 'Qa'; New-OneTaskSpec '014' 'Qb'; New-OneTaskSpec '015' 'Qc'; New-OneTaskSpec '016' 'Qd'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'queue specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $queueFile = Join-Path $repo '.relay/queue.json'
+    function Get-QueueJobs { return @((Read-Text $queueFile | ConvertFrom-Json).jobs) }
+    & $relay queue add '013' -Branch 'q-a' | Out-Null
+    & $relay queue add '014' -Branch 'q-b' | Out-Null
+    $qText = (& $relay state -Json) -join "`n"
+    $qState = $qText | ConvertFrom-Json
+    # Raw text: PowerShell 7 would turn the time back into a DateTime.
+    Check (@($qState.queue).Count -eq 2 -and @($qState.queue)[0].state -eq 'waiting' -and @(@($qState.queue)[0].specs) -contains '013' -and $qText -match '"added":"\d{4}-\d{2}-\d{2}T') 'state: the queue with ISO times'
+    $out = (& $relay queue 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match '1\s+waiting\s+q-a\s+013' -and $out -match '2\s+waiting\s+q-b\s+014') "queue lists two waiting jobs ($out)"
+    $msg = Get-ThrownMessage { & $relay queue add '013' -Branch 'main' }
+    Check ($msg -like '*never on main*') "queue add refuses main ($msg)"
+    $msg = Get-ThrownMessage { & $relay queue add '013' -Branch '--force' }
+    Check ($msg -like '*Not a usable branch name*') "queue add refuses a branch that looks like an option ($msg)"
+    $msg = Get-ThrownMessage { & $relay autopilot '013' -Branch 'a..b' }
+    Check ($msg -like '*Not a usable branch name*') "autopilot refuses an unusable branch name ($msg)"
+    # While a run holds a lock, queue run starts nothing.
+    $qLock = Join-Path $repo '.relay/autopilot-q-a.lock'
+    [System.IO.File]::WriteAllText($qLock, ('{"pid":' + $PID + ',"branch":"q-a","started":"2026-12-09T06:00:00+01:00","host":"' + [Environment]::MachineName + '"}'), $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'active on q-a' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "queue run does nothing while a lock is held ($out)"
+    Check ((Get-QueueJobs)[0].state -eq 'waiting') 'queue: job 1 still waiting while the lock is held'
+    Remove-Item $qLock
+    # A job marked running by a live process (before it takes the lock) is left alone.
+    $q = Read-Text $queueFile | ConvertFrom-Json
+    $q.jobs[0].state = 'running'
+    $q.jobs[0] | Add-Member -NotePropertyName pid -NotePropertyValue $PID -Force
+    $q.jobs[0] | Add-Member -NotePropertyName host -NotePropertyValue ([Environment]::MachineName) -Force
+    [System.IO.File]::WriteAllText($queueFile, ($q | ConvertTo-Json -Depth 6), $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Job 1 is running' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "queue run leaves a job with a live process alone ($out)"
+    # Its process gone: the job runs again on the next call.
+    $q.jobs[0].pid = 2147483000
+    [System.IO.File]::WriteAllText($queueFile, ($q | ConvertTo-Json -Depth 6), $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'process is gone; running it again') "queue run restarts a job whose process is gone ($out)"
+    $jobs = Get-QueueJobs
+    Check ($jobs[0].state -eq 'done' -and $jobs[1].state -eq 'waiting') "queue run: first job done, second waiting ($($jobs[0].state), $($jobs[1].state))"
+    & $relay queue run | Out-Null
+    $jobs = Get-QueueJobs
+    Check ($jobs[1].state -eq 'done') "queue run: second job done on the next call ($($jobs[1].state))"
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git log --format=%s origin/q-a) -join "`n") -match 'Qa step \(spec 013, task 1\)' -and ((Invoke-Git log --format=%s origin/q-b) -join "`n") -match 'Qb step \(spec 014, task 1\)') 'queue: both jobs pushed their branch'
+    # A job that stops ends as stopped; the next job still runs on the next call.
+    & $relay queue add '015' -Branch 'q-c' | Out-Null
+    & $relay queue add '016' -Branch 'q-d' | Out-Null
+    $env:RELAY_STUB_CHANGES_SPEC = '015'
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $psExe -NoProfile -File $relay queue run 2>&1 | Out-Null; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $oldEap }
+    $env:RELAY_STUB_CHANGES_SPEC = ''
+    $jobs = Get-QueueJobs
+    Check ($jobs[2].state -eq 'stopped' -and $jobs[2].reason -match 'stopped at task 1 of spec 015' -and $code -eq 1) "queue: a stopped job ends as stopped with its reason ($($jobs[2].state), $code)"
+    & $relay queue run | Out-Null
+    Check ((Get-QueueJobs)[3].state -eq 'done') 'queue: the next job runs after a stopped one'
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'No waiting job') "queue run without waiting jobs ($out)"
+    & $relay queue add '013' -Branch 'q-e' | Out-Null
+    & $relay queue remove '5' | Out-Null
+    Check (@(Get-QueueJobs | Where-Object { $_.id -eq '5' }).Count -eq 0) 'queue remove drops a waiting job'
+    $out = (& $relay queue add '013' -Branch 'q-e' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Queued job 6') "queue ids do not repeat after a remove ($out)"
+    & $relay queue remove '6' | Out-Null
+    $msg = Get-ThrownMessage { & $relay queue remove '1' }
+    Check ($msg -like '*only waiting jobs*') "queue remove refuses a finished job ($msg)"
+
+    # --- gates ----------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# gates'
+    Check (@($config.gates | Where-Object { $_.name -eq 'dependencies' -and @($_.paths) -contains 'Cargo.toml' }).Count -eq 1) 'preset rust ships a dependencies gate'
+    New-OneTaskSpec '017' 'Gated'; New-OneTaskSpec '018' 'Free'; New-OneTaskSpec '019' 'Qgate'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'gate specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $savedConfig = Read-Text $configPath
+    $config = $savedConfig | ConvertFrom-Json
+    # The stub build ticks the spec, so a gate on the spec file trips.
+    $config | Add-Member -NotePropertyName gates -NotePropertyValue @([pscustomobject]@{ name = 'specgate'; paths = @('docs/specs/017-*.md', '**/019-*.md') }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    function Invoke-RelayChild([string[]]$relayArgs) {
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $o = (& $psExe -NoProfile -File $relay @relayArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"; return @{ code = $LASTEXITCODE; out = $o } }
+        finally { $ErrorActionPreference = $oldEap }
+    }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 3) "gate: exit code 3 ($($r.code): $($r.out))"
+    Invoke-Git fetch -q origin | Out-Null
+    $gq = (Invoke-Git show origin/g1:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($gq -match '017-t1: gate specgate \(docs/specs/017-gated\.md\): waiting for approval') "gate: QUESTIONS.md names the gate and the files ($gq)"
+    Check (((Invoke-Git log --format=%s origin/g1) -join "`n") -notmatch 'spec 017, task 1') 'gate: the task is not committed'
+    Check (Test-Path (Join-Path $tmp 'demo-017-t1')) 'gate: worktree kept'
+    $gState = (& $relay state -Json -Branch 'g1') -join "`n" | ConvertFrom-Json
+    $gEntry = @($gState.gates) | Where-Object { $_.key -eq '017-t1' }
+    Check ($gEntry -and -not $gEntry.approved -and @($gEntry.gates)[0].name -eq 'specgate' -and @(@($gEntry.gates)[0].files) -contains 'docs/specs/017-gated.md') 'state: the waiting gate with its files'
+    Check (@($gState.questions | Where-Object { $_.key -eq '017-t1' -and $_.text -match 'waiting for approval' }).Count -eq 1) 'state: the gate line in questions'
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 3 -and $r.out -match 'relay approve 017-t1') "gate: without approval the next run waits again ($($r.code))"
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) 'gate: no second build while waiting'
+    $msg = Get-ThrownMessage { & $relay approve '018-t1' }
+    Check ($msg -like '*No gate is waiting for 018-t1*') "approve refuses a task without a gate ($msg)"
+    & $relay approve '017-t1' -By 'Ann' | Out-Null
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 0) "gate: after approval the run goes on ($($r.code): $($r.out))"
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' })
+    Check ($agentLines.Count -eq 2 -and $agentLines[1] -like '*018-free.md*') "gate: approved task not built again, the next spec built ($($agentLines.Count))"
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/g1) -join "`n"
+    Check ($subjects -match 'Gated step \(spec 017, task 1\)' -and $subjects -match 'Free step \(spec 018, task 1\)') 'gate: approved task committed, task outside the gates as before'
+    Check (((Invoke-Git show origin/g1:docs/autopilot/LOG.md) -join "`n") -match '017-t1 .*gate specgate approved by Ann') 'gate: LOG.md names who approved'
+    $gRecs = @(Invoke-Git show origin/g1:docs/autopilot/runs.jsonl | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.spec -eq '017' })
+    Check ($gRecs.Count -eq 2 -and $gRecs[0].result -eq 'gate' -and @($gRecs[0].gates) -contains 'specgate' -and $gRecs[1].result -eq 'shipped') "run record: a gate line, then the shipped line ($($gRecs.Count))"
+    Check (-not (Test-Path (Join-Path $tmp 'demo-017-t1'))) 'gate: worktree removed after shipping'
+    # In the queue: a gated job waits until it is approved and blocks the queue.
+    & $relay queue add '019' -Branch 'g2' | Out-Null
+    $r = Invoke-RelayChild @('queue', 'run')
+    $gjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'g2' }
+    Check ($r.code -eq 3 -and $gjob.state -eq 'gate') "queue: a job at a gate is in state gate ($($r.code), $($gjob.state))"
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 019-t1') "queue run: a gated job waits ($out)"
+    & $relay approve '019-t1' | Out-Null
+    & $relay queue run | Out-Null
+    $gjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'g2' }
+    Check ($gjob.state -eq 'done') "queue: after approval the gated job is done ($($gjob.state))"
+    # Moving a gated file elsewhere still trips its gate (both sides of a rename count).
+    New-OneTaskSpec '020' 'Mover'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'mover spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.gates = @([pscustomobject]@{ name = 'old'; paths = @('task2.txt') }, [pscustomobject]@{ name = 'dirgate'; paths = @('nested/') })
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $env:RELAY_STUB_MOVE = 'task2.txt|elsewhere.txt'
+    $r = Invoke-RelayChild @('autopilot', '020', '-Branch', 'g3')
+    $env:RELAY_STUB_MOVE = ''
+    Check ($r.code -eq 3 -and $r.out -match 'gate old \(task2\.txt\)') "gate: a renamed gated file trips the gate ($($r.code))"
+    # The kept worktree deleted: gate and approval are dropped, the task is built again.
+    & $relay approve '020-t1' | Out-Null
+    Invoke-Git worktree remove --force (Join-Path $tmp 'demo-020-t1') | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '020', '-Branch', 'g3')
+    Check ($r.code -eq 0 -and $r.out -match 'worktree of 020-t1 is gone' -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) "gate: a deleted worktree is built again ($($r.code))"
+    Check (-not ((Read-Text (Join-Path $repo '.relay/approvals.json')) -match '020-t1')) 'gate: the old approval is dropped with its worktree'
+
+    # --- question channel ------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# question channel'
+    # A stub notify command: logs what it gets on standard input as one line.
+    [System.IO.File]::WriteAllText((Join-Path $bin 'notifycmd.ps1'), "`$text = (@(`$input) -join ' ') -replace '\r?\n', ' '`nAdd-Content -Path `$env:RELAY_STUB_LOG -Value ""notify|`$(`$args -join ' ')|`$text""`n", $utf8)
+    New-OneTaskSpec '021' 'Chan'; New-OneTaskSpec '022' 'Nogh'
+    $askSpec = "# 023 - Ask`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Ask step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n- **Which port?** Recommendation: 8080.`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/023-ask.md'), $askSpec, $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/024-wait.md'), ($askSpec -replace '023 - Ask', '024 - Wait' -replace 'Ask step', 'Wait step'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'channel specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.gates = @([pscustomobject]@{ name = 'specgate'; paths = @('docs/specs/021-*.md', 'docs/specs/022-*.md') })
+    $config | Add-Member -NotePropertyName notify -NotePropertyValue ([pscustomobject]@{ command = 'notifycmd topic'; answerHours = 12 }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $comments = Join-Path $tmp 'comments.json'
+    [System.IO.File]::WriteAllText($comments, '[]', $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_GH_COMMENTS = $comments
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay queue add '021' -Branch 'c1' | Out-Null
+    $r = Invoke-RelayChild @('queue', 'run')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    $issues = @($lines | Where-Object { $_ -like 'gh|issue create|*' })
+    $commentLines = @($lines | Where-Object { $_ -like 'gh|issue comment|7|*' })
+    $notifyLines = @($lines | Where-Object { $_ -like 'notify|topic|*' })
+    Check ($r.code -eq 3 -and $issues.Count -eq 1 -and $issues[0] -like '*--title relay: c1 021*--label relay*') "channel: a gate stop creates one issue ($($issues -join ' / '))"
+    Check ($commentLines.Count -eq 1 -and $commentLines[0] -match 'gate specgate .*waiting for approval') "channel: one comment with the gate ($($commentLines -join ' / '))"
+    Check ($notifyLines.Count -eq 1 -and $commentLines.Count -eq 1 -and ($notifyLines[0] -replace '^notify\|topic\|', '').Trim() -eq ($commentLines[0] -replace '^gh\|issue comment\|7\|<!-- relay --> ', '').Trim()) "channel: notify command called once with the same text ($($notifyLines -join ' / '))"
+    # /relay approve by somebody else does nothing; by the owner it opens the gate.
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"}]', $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 021-t1' -and -not ((Read-Text (Join-Path $repo '.relay/approvals.json')) -match '021-t1')) "channel: /relay approve by another user does not open the gate ($out)"
+    # relay posts with the owner's token: its own comments never count, even with a /relay line in them.
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"},{"id":100,"user":{"login":"owner"},"body":"<!-- relay -->\nrelay c1: job stopped: hook said\n/relay approve 021-t1"}]', $utf8)
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 021-t1') "channel: relay's own comment does not open the gate ($out)"
+    [System.IO.File]::WriteAllText($comments, '[{"id":101,"user":{"login":"mallory"},"body":"/relay approve 021-t1"},{"id":102,"user":{"login":"Owner"},"body":"Looks fine.\n/relay approve 021-t1"}]', $utf8)
+    & $relay queue run | Out-Null
+    $cjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'c1' }
+    Check ($cjob.state -eq 'done' -and [string]$cjob.lastComment -eq '102') "channel: /relay approve by the owner opens the gate ($($cjob.state))"
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git show origin/c1:docs/autopilot/LOG.md) -join "`n") -match '021-t1 .*approved by Owner') 'channel: LOG.md names the owner who approved'
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Where-Object { $_ -like 'gh|issue close|7|*' }).Count -eq 1) 'channel: the issue is closed when the job is done'
+    # Answers: an owner's /relay answer reaches the build prompt and QUESTIONS.md.
+    [System.IO.File]::WriteAllText($comments, '[{"id":201,"user":{"login":"owner"},"body":"/relay answer 023-t1 use port 9090"}]', $utf8)
+    & $relay queue add '023' -Branch 'c3' | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay queue run | Out-Null
+    $buildLine = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' })
+    Check ($buildLine.Count -eq 1 -and $buildLine[0] -like '*follow the answers in .relay/answers.md*' -and $buildLine[0] -notlike '*9090*') "channel: the build prompt points to the answers file ($buildLine)"
+    Check (((Read-Text ($env:RELAY_STUB_LOG + '.answers')) -match '023-t1: use port 9090 \(from owner\)')) 'channel: the answers file has the answer'
+    Invoke-Git fetch -q origin | Out-Null
+    $cq = (Invoke-Git show origin/c3:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($cq -match '(?s)023-t1: open question: \*\*Which port\?\*\* Recommendation: 8080\.\s*\n  - answer from owner \(.*\): use port 9090') "channel: the answer stands under its question ($cq)"
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_COMMENTS = ''
+    # Without gh: the notify command still gets the gate, relay approve opens it.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '022', '-Branch', 'c2')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check ($r.code -eq 3 -and @($lines | Where-Object { $_ -like 'notify|*gate specgate*' }).Count -eq 1 -and @($lines | Where-Object { $_ -like 'gh|issue*' }).Count -eq 0) "channel without gh: notify only ($($lines -join ' / '))"
+    & $relay approve '022-t1' | Out-Null
+    $r = Invoke-RelayChild @('autopilot', '022', '-Branch', 'c2')
+    Check ($r.code -eq 0) "channel without gh: relay approve opens the gate ($($r.code))"
+    # An open question without an answer: the run waits, then builds the recommendation.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    $lines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check ($r.code -eq 0 -and $r.out -match 'waits for answers' -and @($lines | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 0) "channel: an open question holds the build ($($r.out))"
+    Check (@($lines | Where-Object { $_ -like 'notify|*open question*Which port*' }).Count -eq 1) 'channel: the open question is sent'
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'notify|*' }).Count -eq 1 -and $r.out -match 'waits for answers') 'channel: still waiting, asked only once'
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.notify.answerHours = 0
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $r = Invoke-RelayChild @('autopilot', '024', '-Branch', 'c4')
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($r.code -eq 0 -and ((Invoke-Git log --format=%s origin/c4) -join "`n") -match 'Wait step \(spec 024, task 1\)') "channel: after answerHours the task is built ($($r.code))"
+    Check (((Invoke-Git show origin/c4:docs/autopilot/QUESTIONS.md) -join "`n") -match '024-t1: no answer after 0 h: open questions built with their recommendation') 'channel: built with the recommendation and marked so'
+
+    # --- budgets and stop switch -----------------------------------------------------
+    Write-Host ''
+    Write-Host '# budgets, stop'
+    Check ($config.budget.maxTasks -eq 30) 'preset ships a budget'
+    $twoTasks = "# 025 - Budget`n`n**Status:** approved`n`n## Tasks`n`n" +
+        "### [ ] Task 1 - Budget one`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n" +
+        "### [ ] Task 2 - Budget two`n`n- **Files:** ``task2.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/025-budget.md'), $twoTasks, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'budget spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.notify.command = ''
+    $config | Add-Member -NotePropertyName budget -NotePropertyValue ([pscustomobject]@{ maxTasks = 1; maxMinutes = 0; maxPushes = 0; maxCostUsd = 0 }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '025', '-Branch', 'b1')
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/b1) -join "`n"
+    Check ($r.code -eq 4 -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) "budget maxTasks 1: one task built, exit code 4 ($($r.code))"
+    Check ($subjects -match 'Budget one \(spec 025, task 1\)' -and $subjects -notmatch 'spec 025, task 2') 'budget: the finished task is pushed'
+    Check (((Invoke-Git show origin/b1:docs/autopilot/QUESTIONS.md) -join "`n") -match 'run stopped before the next task: budget maxTasks \(1\) reached after 1 task') 'budget: reason in QUESTIONS.md'
+    $config.budget.maxTasks = 0
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    # Stop switch: no agent starts, the queue does nothing, until it is cleared.
+    & $relay stop -By 'Ann' | Out-Null
+    Check (Test-Path (Join-Path $repo '.relay/STOP')) 'relay stop writes .relay/STOP'
+    $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch set by Ann') "status shows the stop switch ($out)"
+    $sState = (& $relay state -Json) -join "`n" | ConvertFrom-Json
+    Check ($sState.stop -and $sState.stop.by -eq 'Ann') 'state: the stop switch'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '025', '-Branch', 'b1')
+    Check ($r.code -eq 4 -and $r.out -match 'stop switch set by Ann' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "stop: no agent starts, exit code 4 ($($r.code))"
+    & $relay queue add '025' -Branch 'b1' | Out-Null
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch is set' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "stop: queue run does nothing ($out)"
+    & $relay stop -Clear | Out-Null
+    Check (-not (Test-Path (Join-Path $repo '.relay/STOP'))) 'relay stop -Clear removes the switch'
+    & $relay queue run | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git log --format=%s origin/b1) -join "`n") -match 'Budget two \(spec 025, task 2\)') 'stop cleared: the run goes on'
+    # /relay stop by the owner pauses a queue job: it waits, and goes on after -Clear.
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/026-pause.md'), ($twoTasks -replace '025 - Budget', '026 - Pause' -replace 'Budget (one|two)', 'Pause $1'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'pause spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    [System.IO.File]::WriteAllText($comments, '[{"id":301,"user":{"login":"owner"},"body":"/relay stop"}]', $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_GH_COMMENTS = $comments
+    & $relay queue add '026' -Branch 'b2' | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('queue', 'run')
+    $pjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'b2' }
+    Check ($r.code -eq 4 -and $pjob.state -eq 'waiting' -and (Test-Path (Join-Path $repo '.relay/STOP')) -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|*' }).Count -eq 0) "stop by comment: the job waits, no agent ($($r.code), $($pjob.state))"
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch is set') 'stop by comment: queue run does nothing'
+    & $relay stop -Clear | Out-Null
+    & $relay queue run | Out-Null
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_COMMENTS = ''
+    $pjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'b2' }
+    Check ($pjob.state -eq 'done') "stop by comment: after -Clear the same job is done ($($pjob.state))"
+    # maxPushes with push mode task: one task, one push, then the stop.
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/027-pushes.md'), ($twoTasks -replace '025 - Budget', '027 - Pushes' -replace 'Budget (one|two)', 'Pushes $1'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'pushes spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config.budget.maxPushes = 1
+    $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue 'task' -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $r = Invoke-RelayChild @('autopilot', '027', '-Branch', 'b3')
+    Check ($r.code -eq 4 -and $r.out -match 'budget maxPushes \(1\) reached after 1 push') "budget maxPushes: stops after one push ($($r.code))"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+
+    # --- answer, spec-approve (spec 005) ----------------------------------------------
+    Write-Host ''
+    Write-Host '# answer, spec-approve'
+    & $relay answer '024-t1' 'use port 7070' -By 'Bob' -Branch 'c4' | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    $aq = (Invoke-Git show origin/c4:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($aq -match '(?s)024-t1: open question: [^\n]*\n(  - [^\n]*\n)*  - answer from Bob \([^)]*\): use port 7070') "answer: under its question in QUESTIONS.md on the branch ($aq)"
+    $answersJson = Read-Text (Join-Path $repo '.relay/answers.json')
+    Check ($answersJson -match 'use port 7070' -and $answersJson -match 'Bob') 'answer: stored in .relay/answers.json'
+    $msg = Get-ThrownMessage { & $relay answer '024-t1' 'x' -By "B`n- 024-t1: open question" }
+    Check ($msg -like '*Not a usable name*') "answer refuses a name with a line break ($msg)"
+    # An answer for another spec waits for its own branch.
+    & $relay answer '013-t1' 'later' -By 'Bob' -Branch 'no-such-branch' | Out-Null
+    & $relay answer '024-t1' 'one more' -By 'Bob' -Branch 'c4' | Out-Null
+    $pending = (Read-Text (Join-Path $repo '.relay/answers.json')) | ConvertFrom-Json
+    Check (-not @($pending.'013-t1')[0].recorded -and @($pending.'024-t1')[-1].recorded) 'answer writes only the answers of its own spec'
+    $msg = Get-ThrownMessage { & $relay answer '024;rm' 'x' }
+    Check ($msg -like '*<spec>-t<task>*') "answer refuses a bad task key ($msg)"
+    # spec-approve: a draft spec with an open question.
+    $draft = "# 029 - Draft`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - Draft step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n- **Which port?** Recommendation: 8080.`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/029-draft.md'), $draft, $utf8)
+    $broken = "# 030 - Broken`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - No fields`n`ntext`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/030-broken.md'), $broken, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'draft specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $mainBefore = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+    $msg = Get-ThrownMessage { & $relay spec-approve '030' -Decision 'All open questions with their recommendation' -By 'Ann' }
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($msg -like '*FAIL in relay check*' -and (Read-Text (Join-Path $repo 'docs/specs/030-broken.md')) -eq $broken -and (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim() -eq $mainBefore) "spec-approve refuses a spec with a FAIL and changes nothing ($msg)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'All open questions with their recommendation' -By "Ann`n### [ ] Task 9 - x" }
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($msg -like '*Not a usable name*' -and (Read-Text (Join-Path $repo 'docs/specs/029-draft.md')) -eq $draft -and (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim() -eq $mainBefore) "spec-approve refuses a name with a line break, nothing changes ($msg)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'x' -By 'Ann <not-a-mail>' }
+    Check ($msg -like "*only as in 'Name <mail*") "spec-approve refuses a broken Name <mail> ($msg)"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'task1.txt'), "dirty`n", $utf8)
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'All open questions with their recommendation' }
+    Check ($msg -like '*uncommitted changes*') "spec-approve refuses a dirty main folder ($msg)"
+    Invoke-Git checkout -q -- task1.txt | Out-Null
+    & $relay spec-approve '029' -Decision 'All open questions with their recommendation' -By 'Ann Example <ann@example.com>' | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    $approvedText = (Invoke-Git show origin/main:docs/specs/029-draft.md) -join "`n"
+    $today = Get-Date -Format 'yyyy-MM-dd'
+    Check ($approvedText -match [regex]::Escape("**Status:** approved ($today, Ann Example: All open questions with their recommendation)")) "spec-approve: status line ($approvedText)"
+    Check ($approvedText -match ('(?s)## Open questions\s+- \*\*Decided \(' + $today + ', Ann Example\):\*\* All open questions with their recommendation\.?\s*\n- \*\*Which port\?\*\*')) 'spec-approve: Decided bullet first under Open questions'
+    $author = (Invoke-Git log -1 --format='%an <%ae>|%s' origin/main | Select-Object -First 1)
+    $count = (Invoke-Git rev-list --count "$mainBefore..origin/main" | Select-Object -First 1).Trim()
+    Check ($author -eq 'Ann Example <ann@example.com>|spec: 029 approved (Ann Example)' -and $count -eq '1') "spec-approve: one commit on main on the remote with the person as author ($author, $count)"
+    $out = (& $relay check 029 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question' -and $out -notmatch 'not approved') "spec-approve: relay check sees an approved spec with decided questions ($out)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'again' }
+    Check ($msg -like '*already approved*') "spec-approve refuses an approved spec ($msg)"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+
     # --- dashboard ----------------------------------------------------------------
     Write-Host ''
     Write-Host '# dashboard'
@@ -561,6 +955,7 @@ try {
     Check ($html -match '007-t1: stopped') 'dashboard: open question'
     Check ($html -match '&lt;script&gt;alert\(1\)&lt;/script&gt;' -and $html -notmatch '<script>') 'dashboard: titles are HTML-encoded'
     Check ($html -match 'CI runs are not available') 'dashboard: no CI without a usable gh'
+    Check ($html -match '<h2>Runs \(docs/autopilot/runs\.jsonl\)</h2>' -and $html -match '3 task\(s\) &middot; [0-9.]+ min &middot; 0\.03 USD &middot; shipped 3') "dashboard: last runs with minutes and cost"
     Remove-Item $evilSpec
 
     # --- provider grok ---------------------------------------------------------------
@@ -644,6 +1039,46 @@ try {
 } finally {
     Pop-Location
 }
+
+# --- server files (spec 004): exist and parse; building and running is manual ---
+
+Write-Host ''
+Write-Host '# server files'
+$serverDir = Join-Path $relayRoot 'server'
+$dockerfile = Join-Path $serverDir 'Dockerfile'
+Check (Test-Path $dockerfile) 'server: Dockerfile exists'
+if (Test-Path $dockerfile) {
+    $docker = @(Get-Content $dockerfile -Encoding UTF8)
+    $instructions = @($docker | Where-Object { $_ -match '^[A-Z]+\s' } | ForEach-Object { ($_ -split '\s+')[0] })
+    $known = @('FROM', 'ARG', 'RUN', 'ENV', 'USER', 'WORKDIR', 'ENTRYPOINT', 'CMD', 'COPY', 'LABEL')
+    Check ($instructions.Count -gt 0 -and $instructions[0] -in @('FROM', 'ARG') -and @($instructions | Where-Object { $known -notcontains $_ }).Count -eq 0) "server: Dockerfile has only known instructions ($($instructions -join ' '))"
+    $users = @($docker | Where-Object { $_ -match '^USER\s+(\S+)' } | ForEach-Object { ($_ -split '\s+')[1] })
+    Check ($users.Count -gt 0 -and $users[-1] -ne 'root' -and $users[-1] -ne '0') 'server: the image runs as a user without root'
+    Check (@($docker | Where-Object { $_ -match '(?i)(API_KEY|TOKEN|PASSWORD)\s*=\s*\S' }).Count -eq 0) 'server: no secrets in the Dockerfile'
+    $entry = ($docker | Where-Object { $_ -match '^ENTRYPOINT ' }) -replace '^ENTRYPOINT\s+', ''
+    $parsedEntry = $null; try { $parsedEntry = $entry | ConvertFrom-Json } catch { }
+    Check ($parsedEntry -and @($parsedEntry)[0] -eq 'pwsh') 'server: ENTRYPOINT is a JSON list starting pwsh'
+}
+foreach ($unit in @('relay-queue.service', 'relay-queue.timer')) {
+    $path = Join-Path $serverDir $unit
+    Check (Test-Path $path) "server: $unit exists"
+    if (-not (Test-Path $path)) { continue }
+    $lines = @(Get-Content $path -Encoding UTF8 | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' })
+    # Continuation lines (ending with a backslash) belong to the line before.
+    $bad = @(); $section = ''; $prevCont = $false
+    foreach ($l in $lines) {
+        if ($prevCont) { $prevCont = $l.TrimEnd().EndsWith('\'); continue }
+        if ($l -match '^\[(\w+)\]$') { $section = $Matches[1]; continue }
+        if (-not $section -or $l -notmatch '^[A-Za-z]+=') { $bad += $l }
+        $prevCont = $l.TrimEnd().EndsWith('\')
+    }
+    Check ($bad.Count -eq 0) "server: $unit parses as a unit file ($($bad -join ' / '))"
+}
+$service = Read-Text (Join-Path $serverDir 'relay-queue.service')
+Check ($service -match '\[Service\]' -and $service -match 'queue run' -and $service -match 'dashboard' -and $service -match '--env-file') 'server: the service runs queue run and the dashboard with an env file'
+$timer = Read-Text (Join-Path $serverDir 'relay-queue.timer')
+Check ($timer -match '\[Timer\]' -and $timer -match '5min' -and $timer -match 'Unit=relay-queue\.service') 'server: the timer starts the service every five minutes'
+Check ((Read-Text (Join-Path $serverDir 'README.md')) -match 'What a person still does') 'server: README says what a person still does'
 
 # --- update-skills.ps1 against a fake upstream ---------------------------------
 

@@ -35,7 +35,7 @@ dashboard shows.
 
 ## Tasks
 
-### [ ] Task 1 - Run queue and `relay queue`
+### [x] Task 1 - Run queue and `relay queue`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `.relay/queue.json` holds jobs `{ id, specs, branch, added, state }`
@@ -48,13 +48,13 @@ dashboard shows.
 - **Tests at:** `relay queue` commands in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] Two added jobs run in order over two `queue run` calls; the second call
+  - [x] Two added jobs run in order over two `queue run` calls; the second call
         does nothing while the lock of the first is held
-  - [ ] A job that stops on a task ends in state `stopped`, the next job still
+  - [x] A job that stops on a task ends in state `stopped`, the next job still
         runs on the next call
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 2 - Gates for risky changes
+### [x] Task 2 - Gates for risky changes
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -73,14 +73,14 @@ dashboard shows.
   agent writes.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] A task that touches a gated file is not committed, exit code 3, the gate
+  - [x] A task that touches a gated file is not committed, exit code 3, the gate
         is in `QUESTIONS.md`
-  - [ ] After `relay approve`, the next run commits the kept worktree without a
+  - [x] After `relay approve`, the next run commits the kept worktree without a
         new build and continues
-  - [ ] A task outside all gates runs as before
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] A task outside all gates runs as before
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 3 - Question channel: GitHub issue and notify command
+### [x] Task 3 - Question channel: GitHub issue and notify command
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/gh.ps1` (modify)
@@ -97,15 +97,15 @@ dashboard shows.
 - **Tests at:** the `gh` stub (issue create, comment, comment list) and a stub
   notify command in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] A gate stop creates one issue and one comment, and calls the notify
+  - [x] A gate stop creates one issue and one comment, and calls the notify
         command once with the same text
-  - [ ] A `/relay approve` comment by the owner opens the gate; the same comment
+  - [x] A `/relay approve` comment by the owner opens the gate; the same comment
         by another user does not
-  - [ ] Without `gh`, everything still works through `relay approve` and
+  - [x] Without `gh`, everything still works through `relay approve` and
         `QUESTIONS.md`
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 4 - Budgets and emergency stop
+### [x] Task 4 - Budgets and emergency stop
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -117,13 +117,13 @@ dashboard shows.
   `queue run` does nothing until `relay stop -Clear`.
 - **Tests at:** autopilot and `relay stop` in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] `maxTasks: 1` with two open tasks: one task built, exit code 4, reason
+  - [x] `maxTasks: 1` with two open tasks: one task built, exit code 4, reason
         recorded, work pushed
-  - [ ] With `.relay/STOP` no agent starts; after `relay stop -Clear` the run
+  - [x] With `.relay/STOP` no agent starts; after `relay stop -Clear` the run
         goes on
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 5 - Run record
+### [x] Task 5 - Run record
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** Every task appends one JSON line to `<logDir>/runs.jsonl` on the
@@ -134,11 +134,11 @@ dashboard shows.
   with sums per run.
 - **Tests at:** `runs.jsonl` after the autopilot block in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] One parsable line per task with the fields above
-  - [ ] The dashboard page lists the last runs with their minutes
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] One parsable line per task with the fields above
+  - [x] The dashboard page lists the last runs with their minutes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 6 - Container and server setup
+### [x] Task 6 - Container and server setup
 
 - **Files:** `server/Dockerfile` (create), `server/relay-queue.service`
   (create), `server/relay-queue.timer` (create), `server/README.md` (create),
@@ -153,11 +153,11 @@ dashboard shows.
   approve specs, answer gates, merge.
 - **Tests at:** existence and syntax of the files; the rest is manual.
 - **Acceptance:**
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
   - [ ] (manual) On a fresh server: the image builds, a queued job runs, the
         dashboard updates, a gate comment reaches the phone
 
-### [ ] Task 7 - Dashboard as an optional service with a configurable port
+### [x] Task 7 - Dashboard as an optional service with a configurable port
 
 > Superseded by spec 005 Task 10 (live board) on 2026-12-09: do not build
 > this task; it stays here for the reasoning about bind address, port, profile
@@ -197,7 +197,7 @@ dashboard shows.
         bind address
   - [ ] (manual) Without the profile, no dashboard port is open
 
-### [ ] Task 8 - Docs
+### [x] Task 8 - Docs
 
 - **Files:** `docs/AUTOPILOT.md` (modify), `docs/WORKFLOW.md` (modify),
   `README.md` (modify)
@@ -206,8 +206,8 @@ dashboard shows.
   stand), merge to `main`, stop. The new config keys with defaults.
 - **Tests at:** none (docs).
 - **Acceptance:**
-  - [ ] Every new config key and command is in `README.md` with its default
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] Every new config key and command is in `README.md` with its default
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ## Open questions
 
@@ -240,3 +240,11 @@ dashboard shows.
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+- Task 1: `.relay/queue.json` with `queue`, `queue add`, `queue run`, `queue remove`; a running job records pid and host so a second `queue run` leaves it alone, ids never repeat (`.relay/queue-next-id`), branch names are checked (`Assert-BranchName`, also for `autopilot -Branch`) because a name like `--force` would reach git as an option. The new positional parameter is called `$Second` (`$Value` collided with a script variable).
+- Task 2: config `gates` (glob like .gitignore; a pattern without '/' matches the file name in any folder, a trailing '/' means the folder); pending gates in `.relay/gates.json` with an id, `relay approve` writes `.relay/approvals.json` bound to that id; changed files include both sides of renames and the check fails closed; a gated queue job blocks the queue (recommendation). Outside the file list: `tests/stubs/agent-stub.ps1` got `RELAY_STUB_MOVE` so the smoke test can rename a gated file.
+- Task 3: one issue per queue job (created at the start, closed when done), messages as comments that start with `<!-- relay -->` and are never read back as commands; `/relay` lines count only from `notify.maintainers` or the repository owner (`user.login`), new comments only (`lastComment`); answers in `.relay/answers.json`, handed to the build through `.relay/answers.md` in the worktree (never on the command line) and written under their question in QUESTIONS.md; an open question of the spec without a decided marker is asked once in a run with a channel and holds the job (exit 0, state waiting) until an answer or `notify.answerHours`, then the recommendation is built and marked; `/relay stop` writes `.relay/STOP` (read in Task 4). `Get-SpecQuestions` was extracted from `relay check`. Outside the file list: `tests/stubs/agent-stub.ps1` keeps a copy of the answers file for the checks.
+- Task 4: config `budget` (0 or missing = no limit; presets 30 tasks, 600 minutes, 20 pushes, cost 0), checked before each task after reading the channel; a limit or the stop switch ends the run with the reason in QUESTIONS.md, summary, push and exit code 4 (the final push may exceed maxPushes so no finished work stays local). `relay stop [-Clear]`; STOP set before a start means nothing is checked out or pushed; a queue job paused by the switch stays `waiting`, a budget stop becomes `stopped` (otherwise the timer would restart it at once).
+- Task 5: one JSON line per task in `<logDir>/runs.jsonl` (run id, branch, spec, task, start, end, minutes, builds, rounds, models, gates, result, reason, costUsd, inputTokens, outputTokens), written with the task commit or with the stop note; unattended Claude Code calls use `--output-format json`, relay reads the answer from `result` and adds `total_cost_usd` and usage tokens (this also feeds budget.maxCostUsd); other providers leave cost and tokens null. A task resumed after a gate has a "gate" and a "shipped" line with the same builds and rounds. The static dashboard shows the last five runs. Outside the file list: `tests/stubs/agent-stub.ps1` answers in Claude's JSON format when `--output-format json` is passed.
+- Task 6: image `relay-runner` on node:24-bookworm-slim with PowerShell 7.5.4, gh and the agent CLIs from `AGENT_CLIS` (pinned versions), user uid 10001; the parent folder is the volume (`/work`, repository at `/work/repo`) because relay puts worktrees next to the repository; the service runs one container per run (`--init`, no capabilities, env file) with `queue run` and always the dashboard after it (ExecStopPost), exit codes 3 and 4 count as success. Building and running stay manual (no Docker here). A killed run blocks the queue for `staleLockHours`: documented, see docs/autopilot/QUESTIONS.md.
+- Task 7: not built, superseded by spec 005 Task 10 (decision of 2026-12-09); ticked so autopilot and the board skip it, its acceptance items stay open on purpose.
+- Task 8: "Server mode" in docs/AUTOPILOT.md (what stays with a person, queue, gates, question channel, budgets and stop switch, run record, exit codes, the commands for people and the board), a section in docs/WORKFLOW.md, and every new config key and command with its default in README.md; the live board is in docs/BOARD.md (spec 005, which replaced task 7).
