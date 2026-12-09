@@ -483,6 +483,28 @@ try {
     Check ([double]$first.costUsd -eq 0.01 -and [long]$first.inputTokens -eq 105 -and [long]$first.outputTokens -eq 20) 'run record: cost and tokens from the Claude JSON output'
     Check (@($runRecs | ForEach-Object { $_.run } | Select-Object -Unique).Count -eq 1) 'run record: the tasks of one run share its id'
 
+    # relay state -Json: one JSON object on stdout, nothing else.
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $stateText = (& $psExe -NoProfile -File $relay state -Json 2>$null) -join "`n"; $stateCode = $LASTEXITCODE } finally { $ErrorActionPreference = $oldEap }
+    $state = $null
+    try { $state = $stateText | ConvertFrom-Json } catch { }
+    Check ($stateCode -eq 0 -and $null -ne $state) "state -Json: stdout parses as JSON ($($stateText.Length) chars)"
+    $fieldsState = @('generated', 'repo', 'branch', 'mainBranch', 'notes', 'locks', 'stop', 'queue', 'specs', 'gates', 'questions', 'log', 'runs', 'commits', 'ci', 'pr')
+    Check ($state -and @($fieldsState | Where-Object { $state.PSObject.Properties.Name -notcontains $_ }).Count -eq 0) 'state -Json: all top-level fields'
+    $s004 = @($state.specs) | Where-Object { $_.number -eq '004' }
+    Check ($s004 -and @($s004.tasks | Where-Object { $_.done }).Count -eq 2 -and $s004.title -eq '004 - Auto') 'state: spec 004 with two done tasks'
+    Check ($s004 -and @($s004.tasks[0].acceptance | Where-Object { $_.manual -and $_.text -eq 'look at it' }).Count -eq 1) 'state: an acceptance item with manual true'
+    Check (@($state.log | Where-Object { $_ -match '004-t2 - checks ok' }).Count -ge 1) 'state: a log line'
+    Check (@($state.commits | Where-Object { $_.spec -eq '004' -and $_.task -eq 2 }).Count -eq 1) 'state: a commit with spec 004 and task 2'
+    Check (@($state.questions | Where-Object { $_.spec -eq '004' -and $_.task -eq 1 -and $_.text -match 'open acceptance item' }).Count -ge 1) 'state: QUESTIONS.md lines with spec and task'
+    Check (@($state.runs).Count -eq 3 -and $state.branch -eq 'autopilot') 'state: runs from runs.jsonl'
+    $wrapSpec = Join-Path $repo 'docs/specs/028-wrap.md'
+    [System.IO.File]::WriteAllText($wrapSpec, "# 028 - Wrap`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - Wrapped`n`n- **Files:** ``a.txt`` (create)`n- **Do:** it`n- **Acceptance:**`n  - [ ] (manual) a long item that`n        goes on here`n  - [ ] short`n", $utf8)
+    $wState = (& $relay state -Json) -join "`n" | ConvertFrom-Json
+    Remove-Item $wrapSpec
+    $wItems = @((@($wState.specs) | Where-Object { $_.number -eq '028' }).tasks[0].acceptance)
+    Check ($wItems.Count -eq 2 -and $wItems[0].text -eq 'a long item that goes on here' -and $wItems[0].manual -and $wItems[1].text -eq 'short') "state: a wrapped acceptance item is joined ($($wItems | ForEach-Object { $_.text }))"
+
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $humanBody = Join-Path $tmp 'pr-body.md'
     [System.IO.File]::WriteAllText($humanBody, "Notes from the human.`n`n" + $prBody + "`nMore from the human.`n", $utf8)
@@ -571,6 +593,10 @@ try {
     function Get-QueueJobs { return @((Read-Text $queueFile | ConvertFrom-Json).jobs) }
     & $relay queue add '013' -Branch 'q-a' | Out-Null
     & $relay queue add '014' -Branch 'q-b' | Out-Null
+    $qText = (& $relay state -Json) -join "`n"
+    $qState = $qText | ConvertFrom-Json
+    # Raw text: PowerShell 7 would turn the time back into a DateTime.
+    Check (@($qState.queue).Count -eq 2 -and @($qState.queue)[0].state -eq 'waiting' -and @(@($qState.queue)[0].specs) -contains '013' -and $qText -match '"added":"\d{4}-\d{2}-\d{2}T') 'state: the queue with ISO times'
     $out = (& $relay queue 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match '1\s+waiting\s+q-a\s+013' -and $out -match '2\s+waiting\s+q-b\s+014') "queue lists two waiting jobs ($out)"
     $msg = Get-ThrownMessage { & $relay queue add '013' -Branch 'main' }
@@ -655,6 +681,10 @@ try {
     Check ($gq -match '017-t1: gate specgate \(docs/specs/017-gated\.md\): waiting for approval') "gate: QUESTIONS.md names the gate and the files ($gq)"
     Check (((Invoke-Git log --format=%s origin/g1) -join "`n") -notmatch 'spec 017, task 1') 'gate: the task is not committed'
     Check (Test-Path (Join-Path $tmp 'demo-017-t1')) 'gate: worktree kept'
+    $gState = (& $relay state -Json -Branch 'g1') -join "`n" | ConvertFrom-Json
+    $gEntry = @($gState.gates) | Where-Object { $_.key -eq '017-t1' }
+    Check ($gEntry -and -not $gEntry.approved -and @($gEntry.gates)[0].name -eq 'specgate' -and @(@($gEntry.gates)[0].files) -contains 'docs/specs/017-gated.md') 'state: the waiting gate with its files'
+    Check (@($gState.questions | Where-Object { $_.key -eq '017-t1' -and $_.text -match 'waiting for approval' }).Count -eq 1) 'state: the gate line in questions'
     $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
     Check ($r.code -eq 3 -and $r.out -match 'relay approve 017-t1') "gate: without approval the next run waits again ($($r.code))"
     Check (@(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) 'gate: no second build while waiting'
@@ -812,6 +842,8 @@ try {
     Check (Test-Path (Join-Path $repo '.relay/STOP')) 'relay stop writes .relay/STOP'
     $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'Stop switch set by Ann') "status shows the stop switch ($out)"
+    $sState = (& $relay state -Json) -join "`n" | ConvertFrom-Json
+    Check ($sState.stop -and $sState.stop.by -eq 'Ann') 'state: the stop switch'
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $r = Invoke-RelayChild @('autopilot', '025', '-Branch', 'b1')
     Check ($r.code -eq 4 -and $r.out -match 'stop switch set by Ann' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "stop: no agent starts, exit code 4 ($($r.code))"

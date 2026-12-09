@@ -47,7 +47,7 @@ channel always agree.
 
 ## Tasks
 
-### [ ] Task 1 - `relay state -Json`
+### [x] Task 1 - `relay state -Json`
 
 - **Files:** `scripts/relay.ps1` (modify), `board/STATE.md` (create),
   `tests/smoke.ps1` (modify)
@@ -65,11 +65,11 @@ channel always agree.
 - **Tests at:** `relay state -Json` output parsed in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] After the autopilot block, the JSON parses and lists spec 004 with two
+  - [x] After the autopilot block, the JSON parses and lists spec 004 with two
         done tasks, an acceptance item with `manual: true`, a log line and a
         commit with `spec: "004"` and `task: 2`
-  - [ ] `relay dashboard` output is unchanged for the existing checks
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `relay dashboard` output is unchanged for the existing checks
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 2 - Commands the board needs: `answer`, `spec-approve`
 
@@ -309,3 +309,4 @@ channel always agree.
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+- Task 1: `Get-RelayState` (with `Get-SpecDetail`, `ConvertFrom-QuestionLines`) collects everything; `relay state -Json` writes one compressed JSON object to stdout, `relay dashboard` renders from it. Extra fields: `logBranch`, `logDir`, `files` (dashboard.files); `questions` lists all QUESTIONS.md lines with their answers (the board decides what is open); wrapped acceptance items are joined; a damaged file in `.relay/` becomes a note. Fields in `board/STATE.md`.

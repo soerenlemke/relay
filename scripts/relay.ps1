@@ -23,13 +23,14 @@
 #   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
 #   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
 #   .\scripts\relay.ps1 stop [-Clear]                      emergency stop: runs stop before the next task
+#   .\scripts\relay.ps1 state [-Json] [-Branch mvp]         the state as JSON for the board (board/STATE.md)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -55,6 +56,8 @@ param(
     [switch]$Wait,
     # For 'stop': remove the stop switch again.
     [switch]$Clear,
+    # For 'state': print the state as one JSON object (board/STATE.md).
+    [switch]$Json,
     # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
     [string]$Out = '',
     # Who approves or answers (approve); default: git user.name.
@@ -2439,12 +2442,80 @@ function Get-TailLines([string]$text, [int]$count) {
     return @(@($text -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch '^#' }) | Select-Object -Last $count)
 }
 
-function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
+# Dates from JSON are DateTime in PowerShell 7 and strings in 5.1; the state
+# always carries ISO 8601 strings.
+function ConvertTo-IsoTime($value) {
+    if ($null -eq $value -or "$value" -eq '') { return $null }
+    if ($value -is [datetime]) { return $value.ToString('o') }
+    return [string]$value
+}
+
+# A spec in detail for relay state: summary, tasks with acceptance items, and
+# open questions.
+function Get-SpecDetail([string]$name, [string]$text) {
+    $summary = Get-SpecSummary $name $text
+    $lines = @($text -split "`r?`n")
+    $tasks = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $lastItem = $null
+    foreach ($line in $lines) {
+        # A wrapped acceptance item: indented lines that are no new bullet.
+        if ($lastItem -and $line -match '^\s{3,}\S' -and $line -notmatch '^\s*- ') { $lastItem.text += ' ' + $line.Trim(); continue }
+        $lastItem = $null
+        if ($line -match '^### ') {
+            $current = $null
+            if ($line -match '^### \[( |x)\] Task (\d+)\s+\S\s+(.+)$') {
+                $current = [pscustomobject][ordered]@{ number = [int]$Matches[2]; title = $Matches[3].Trim(); done = ($Matches[1] -eq 'x'); model = ''; acceptance = (New-Object System.Collections.Generic.List[object]) }
+                $tasks.Add($current)
+            }
+            continue
+        }
+        if ($line -match '^## ') { $current = $null; continue }
+        if (-not $current) { continue }
+        if ($line -match '^\s*- \*\*Model:\*\*\s*`?([^`\s]+)') { $current.model = $Matches[1] }
+        elseif ($line -match '^\s*- \[( |x)\]\s*(.+)$') {
+            $itemText = $Matches[2].Trim()
+            $manual = $itemText -match '^\(manual\)\s*'
+            if ($manual) { $itemText = ($itemText -replace '^\(manual\)\s*', '') }
+            $lastItem = [pscustomobject][ordered]@{ text = $itemText; done = ($Matches[1] -eq 'x'); manual = [bool]$manual }
+            $current.acceptance.Add($lastItem)
+        }
+    }
+    foreach ($t in $tasks) { $t.acceptance = $t.acceptance.ToArray() }
+    $questions = @((Get-SpecQuestions $lines).questions | ForEach-Object {
+        [pscustomobject][ordered]@{ line = $_.line; text = (($_.text -replace '^-\s*', '').Trim()); decided = [bool]$_.decided; recommendation = $_.recommendation }
+    })
+    return [pscustomobject][ordered]@{
+        number = $summary.number; name = $summary.name; title = $summary.title; status = $summary.status; group = $summary.group
+        done = $summary.done; total = $summary.total; next = $summary.next
+        tasks = $tasks.ToArray(); questions = $questions
+    }
+}
+
+# QUESTIONS.md lines as entries: "- 004-t2: text" with spec and task, the
+# indented answer lines below it in answers, the line as written in line.
+function ConvertFrom-QuestionLines([string]$text) {
+    $entries = New-Object System.Collections.Generic.List[object]
+    if (-not $text) { return @() }
+    $current = $null
+    foreach ($l in @($text -split "`r?`n")) {
+        if (-not $l.Trim() -or $l -match '^#') { continue }
+        if ($l -match '^\s+-\s*(.+)$' -and $current) { $current.answers += $Matches[1].Trim(); $current.lines += $l; continue }
+        $spec = ''; $task = 0; $body = ($l -replace '^-\s*', '').Trim()
+        if ($body -match '^(\d{3,})-t(\d+):\s*(.*)$') { $spec = $Matches[1]; $task = [int]$Matches[2]; $body = $Matches[3] }
+        $current = [pscustomobject][ordered]@{ spec = $spec; task = $task; key = $(if ($spec) { "$spec-t$task" } else { '' }); text = $body; answers = @(); line = $l; lines = @($l) }
+        $entries.Add($current)
+    }
+    return $entries.ToArray()
+}
+
+# Everything the dashboard and the board show, as one object (relay state
+# -Json; fields documented in board/STATE.md). Reads git and .relay/ only,
+# writes nothing except a git fetch, and prints nothing.
+function Get-RelayState([string]$branchArg) {
     $branch = [string]$autopilot.branch
     if ($dashboard.branch) { $branch = [string]$dashboard.branch }
     if ($branchArg) { $branch = $branchArg }
-    $out = Join-Path $root '.relay/dashboard.html'
-    if ($outArg) { $out = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $outArg)) }
     $notes = New-Object System.Collections.Generic.List[string]
 
     $fetch = Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin')
@@ -2470,59 +2541,146 @@ function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
             if ($null -ne $text) { $specs[$name] = $text }
         }
     }
-    $summaries = @($specs.Keys | Sort-Object | ForEach-Object { Get-SpecSummary ($_ -replace '\.md$', '') $specs[$_] })
+    $specList = @($specs.Keys | Sort-Object | ForEach-Object { Get-SpecDetail ($_ -replace '\.md$', '') $specs[$_] })
 
-    $locks = @()
-    foreach ($file in @(Get-ChildItem (Join-Path $root '.relay') -Filter 'autopilot-*.lock' -ErrorAction SilentlyContinue)) {
-        $lock = Read-AutopilotLock $file.FullName
-        if (Test-AutopilotLockActive $lock) { $locks += $lock }
-    }
+    $locks = @(Get-ActiveAutopilotLocks | ForEach-Object {
+        [pscustomobject][ordered]@{ branch = [string]$_.branch; pid = [int]$_.pid; host = [string]$_.host; started = (ConvertTo-IsoTime $_.started) }
+    })
+    $stop = Get-RelayStop
+    if ($stop) { $stop = [pscustomobject][ordered]@{ by = [string]$stop.by; time = (ConvertTo-IsoTime $stop.time); via = [string]$stop.via } }
+
+    # A damaged file in .relay/ becomes a note, not a missing state.
+    $queueJobs = @()
+    try { $queueJobs = @(Read-RelayQueue) } catch { $notes.Add("Could not read .relay/queue.json: $($_.Exception.Message)") }
+    $queue = @($queueJobs | ForEach-Object {
+        $job = $_
+        [pscustomobject][ordered]@{
+            id = [string]$job.id; specs = @(@($job.specs) | ForEach-Object { [string]$_ }); branch = [string]$job.branch; state = [string]$job.state
+            added = (ConvertTo-IsoTime $job.added); started = (ConvertTo-IsoTime $job.started); ended = (ConvertTo-IsoTime $job.ended)
+            reason = [string]$job.reason; issue = [string]$job.issue
+        }
+    })
+
+    $pendingGates = [ordered]@{}; $approvals = [ordered]@{}
+    try { $pendingGates = Read-RelayMap 'gates.json'; $approvals = Read-RelayMap 'approvals.json' }
+    catch { $notes.Add("Could not read .relay/gates.json or approvals.json: $($_.Exception.Message)") }
+    $gateList = @($pendingGates.Keys | ForEach-Object {
+        $g = $pendingGates[$_]
+        $approval = $null
+        if ($approvals.Contains($_) -and [string]$approvals[$_].gate -eq [string]$g.id) { $approval = $approvals[$_] }
+        [pscustomobject][ordered]@{
+            key = [string]$_; spec = [string]$g.spec; task = [int]$g.task; branch = [string]$g.branch; time = (ConvertTo-IsoTime $g.time)
+            gates = @(@($g.gates) | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.name; files = @(@($_.files) | ForEach-Object { [string]$_ }) } })
+            approved = [bool]$approval; approvedBy = $(if ($approval) { [string]$approval.by } else { $null })
+        }
+    })
 
     $logRef = $mainRef
     if ($hasBranch) { $logRef = $branchRef } else { $notes.Add("Branch $branch not found on origin; log and commits are from $mainBranch.") }
-    $count = [int]$dashboard.lines
-    $logLines = Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/LOG.md") $count
-    $questionLines = Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/QUESTIONS.md") $count
-    $extra = @()
-    foreach ($path in @($dashboard.files)) {
-        $extra += [pscustomobject]@{ path = [string]$path; lines = (Get-TailLines (Get-GitText $logRef ([string]$path)) $count) }
-    }
-    # Run record: the last runs with their tasks, minutes and reported cost.
-    $runRows = @()
+    $logLines = @(Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/LOG.md") 200)
+    $questionEntries = @(ConvertFrom-QuestionLines (Get-GitText $logRef "$($autopilot.logDir)/QUESTIONS.md") | Select-Object -Last 200)
+    $files = @(@($dashboard.files) | ForEach-Object { [pscustomobject][ordered]@{ path = [string]$_; lines = @(Get-TailLines (Get-GitText $logRef ([string]$_)) 200) } })
+
+    $runs = @()
     $runText = Get-GitText $logRef "$($autopilot.logDir)/runs.jsonl"
     if ($runText) {
-        $records = @(@($runText -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } | Where-Object { $_ })
-        $runIds = @($records | ForEach-Object { [string]$_.run } | Select-Object -Unique | Select-Object -Last 5)
-        foreach ($rid in $runIds) {
-            $items = @($records | Where-Object { [string]$_.run -eq $rid })
-            $costs = @($items | Where-Object { $null -ne $_.costUsd })
-            $runRows += [pscustomobject]@{
-                run = $rid; tasks = $items.Count
-                minutes = [math]::Round((($items | Measure-Object -Property minutes -Sum).Sum), 1)
-                cost = $(if ($costs.Count) { [math]::Round((($costs | Measure-Object -Property costUsd -Sum).Sum), 2) } else { $null })
-                results = (@($items | Group-Object result | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')
-                last = (@($items | ForEach-Object { "$($_.spec)-t$($_.task) $($_.result) $($_.minutes) min" }) -join '; ')
-            }
+        $runs = @(@($runText -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { $l = $_; try { $l | ConvertFrom-Json } catch { $null } } | Where-Object { $_ } | Select-Object -Last 200)
+        foreach ($r in $runs) {
+            foreach ($f in @('start', 'end')) { $r | Add-Member -NotePropertyName $f -NotePropertyValue (ConvertTo-IsoTime $r.$f) -Force }
         }
     }
 
+    # Commits: "(spec 004, task 2)" in the subject gives spec and task.
     $commits = @()
-    $log = Invoke-Quiet 'git' @('-C', $root, 'log', '-10', '--date=format:%Y-%m-%d %H:%M', '--format=%h|%ad|%s', $logRef)
-    if ($log.code -eq 0) { $commits = @($log.output -split "`n" | Where-Object { $_ }) }
-
-    $ci = $null
-    if (Get-Command gh -ErrorAction SilentlyContinue) {
-        $runs = Invoke-Quiet 'gh' @('run', 'list', '--branch', $branch, '--limit', '5', '--json', 'status,conclusion,displayTitle,createdAt,headSha', '--jq', '.[] | [.createdAt, .status, (.conclusion // ""), .headSha[0:7], .displayTitle] | join("|")')
-        if ($runs.code -eq 0) { $ci = @($runs.output -split "`n" | Where-Object { $_ }) }
+    $log = Invoke-Quiet 'git' @('-C', $root, 'log', '-30', '--format=%H|%h|%aI|%s', $logRef)
+    if ($log.code -eq 0) {
+        $commits = @(@($log.output -split "`n" | Where-Object { $_ -match '^[0-9a-f]{40}\|' }) | ForEach-Object {
+            $p = $_ -split '\|', 4
+            $cSpec = $null; $cTask = $null
+            if ($p[3] -match '\(spec (\d{3,}), task (\d+)') { $cSpec = $Matches[1]; $cTask = [int]$Matches[2] }
+            [pscustomobject][ordered]@{ sha = $p[0]; short = $p[1]; date = $p[2]; subject = $p[3]; spec = $cSpec; task = $cTask }
+        })
     }
 
-    # --- HTML ---------------------------------------------------------------
-    $h = New-Object System.Text.StringBuilder
-    function Add([string]$text) { [void]$h.Append($text) }
+    $ci = $null
+    $pr = $null
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $ghRuns = Invoke-Quiet 'gh' @('run', 'list', '--branch', $branch, '--limit', '5', '--json', 'status,conclusion,displayTitle,createdAt,headSha', '--jq', '.[] | [.createdAt, .status, (.conclusion // ""), .headSha[0:7], .displayTitle] | join("|")')
+        if ($ghRuns.code -eq 0) {
+            # Only lines in the asked format (gh may add notices on stderr).
+            $ci = @(@($ghRuns.output -split "`n" | Where-Object { ($_ -split '\|').Count -ge 5 }) | ForEach-Object {
+                $p = $_ -split '\|', 5
+                [pscustomobject][ordered]@{ created = $p[0]; status = $p[1]; conclusion = $p[2]; sha = $p[3]; title = $p[4] }
+            })
+        }
+        $prList = Invoke-Quiet 'gh' @('pr', 'list', '--head', $branch, '--state', 'all', '--json', 'url', '--jq', '.[0].url')
+        if ($prList.code -eq 0 -and $prList.output.Trim() -match '^https?://\S+$') { $pr = [pscustomobject]@{ url = $prList.output.Trim() } }
+    }
+
     # The repository name from origin, not the folder (worktrees have other names).
     $displayName = $repoName
     $remoteUrl = Invoke-Quiet 'git' @('-C', $root, 'remote', 'get-url', 'origin')
     if ($remoteUrl.code -eq 0 -and $remoteUrl.output.Trim()) { $displayName = (($remoteUrl.output.Trim() -replace '\.git$', '') -split '[/:]')[-1] }
+
+    return [pscustomobject][ordered]@{
+        generated = (Get-Date).ToString('o'); repo = $displayName; branch = $branch; mainBranch = $mainBranch
+        logBranch = ($logRef -replace '^origin/', ''); logDir = [string]$autopilot.logDir; notes = $notes.ToArray()
+        locks = $locks; stop = $stop; queue = $queue; specs = $specList; gates = $gateList; questions = $questionEntries
+        log = $logLines; files = $files; runs = $runs; commits = $commits; ci = $ci; pr = $pr
+    }
+}
+
+# relay state [-Json]: the state as JSON (for the board) or a short summary.
+function Invoke-RelayState([string]$branchArg, [bool]$json) {
+    $state = Get-RelayState $branchArg
+    if ($json) {
+        # Write-Output, not Write-Host: stdout carries only the JSON object.
+        Write-Output (ConvertTo-Json -InputObject $state -Depth 10 -Compress)
+        return
+    }
+    $done = ($state.specs | Measure-Object -Property done -Sum).Sum
+    $total = ($state.specs | Measure-Object -Property total -Sum).Sum
+    Write-Host "$($state.repo): branch $($state.branch), $(@($state.specs).Count) specs, $done/$total tasks done"
+    Write-Host "  queue: $(@($state.queue | Where-Object { $_.state -ne 'done' }).Count) open job(s), gates waiting: $(@($state.gates | Where-Object { -not $_.approved }).Count), locks: $(@($state.locks).Count), stop switch: $(if ($state.stop) { 'set' } else { 'off' })"
+    foreach ($n in $state.notes) { Write-Host "  note: $n" }
+}
+
+function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
+    $out = Join-Path $root '.relay/dashboard.html'
+    if ($outArg) { $out = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $outArg)) }
+    $state = Get-RelayState $branchArg
+    $branch = $state.branch
+    $notes = @($state.notes)
+    $summaries = @($state.specs)
+    $locks = @($state.locks)
+    $count = [int]$dashboard.lines
+    $logLines = @($state.log | Select-Object -Last $count)
+    $questionLines = @(@($state.questions | ForEach-Object { $_.lines }) | Select-Object -Last $count)
+    $extra = @($state.files | ForEach-Object { [pscustomobject]@{ path = $_.path; lines = @($_.lines | Select-Object -Last $count) } })
+    # Run record: the last runs with their tasks, minutes and reported cost.
+    $runRows = @()
+    $records = @($state.runs)
+    $runIds = @($records | ForEach-Object { [string]$_.run } | Select-Object -Unique | Select-Object -Last 5)
+    foreach ($rid in $runIds) {
+        $items = @($records | Where-Object { [string]$_.run -eq $rid })
+        $costs = @($items | Where-Object { $null -ne $_.costUsd })
+        $runRows += [pscustomobject]@{
+            run = $rid; tasks = $items.Count
+            minutes = [math]::Round((($items | Measure-Object -Property minutes -Sum).Sum), 1)
+            cost = $(if ($costs.Count) { [math]::Round((($costs | Measure-Object -Property costUsd -Sum).Sum), 2) } else { $null })
+            results = (@($items | Group-Object result | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')
+            last = (@($items | ForEach-Object { "$($_.spec)-t$($_.task) $($_.result) $($_.minutes) min" }) -join '; ')
+        }
+    }
+    $commits = @($state.commits | Select-Object -First 10 | ForEach-Object { "$($_.short)|$(([string]$_.date).Substring(0, 16).Replace('T', ' '))|$($_.subject)" })
+    $ci = $null
+    if ($null -ne $state.ci) { $ci = @($state.ci | ForEach-Object { "$($_.created)|$($_.status)|$($_.conclusion)|$($_.sha)|$($_.title)" }) }
+    $logRef = $state.logBranch
+
+    # --- HTML ---------------------------------------------------------------
+    $h = New-Object System.Text.StringBuilder
+    function Add([string]$text) { [void]$h.Append($text) }
+    $displayName = $state.repo
     $repoTitle = ConvertTo-HtmlText $displayName
     $now = Get-Date -Format 'yyyy-MM-dd HH:mm'
     Add "<!DOCTYPE html>`n<html lang=`"en`"><head><meta charset=`"utf-8`"><meta name=`"viewport`" content=`"width=device-width, initial-scale=1`">"
@@ -2647,6 +2805,7 @@ switch ($Command) {
     'dashboard' { Invoke-RelayDashboard $Branch $Out }
     'approve'  { Invoke-RelayApprove $Target $By }
     'stop'     { Invoke-RelayStop ([bool]$Clear) $By }
+    'state'    { Invoke-RelayState $Branch ([bool]$Json) }
     'queue'    {
         $code = Invoke-RelayQueue $Target $Second $Branch
         if ($code) { exit $code }
