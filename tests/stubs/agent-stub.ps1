@@ -109,4 +109,6 @@ if ($role -eq 'build' -and -not $resume -and $prompt -match 'Implement task (\d+
     $text = $text.Replace("### [ ] Task $task ", "### [x] Task $task ")
     [System.IO.File]::WriteAllText($specPath, $text, $utf8)
     [System.IO.File]::WriteAllText((Join-Path (Get-Location) "task$task.txt"), "done`n", $utf8)
+    # RELAY_STUB_MOVE=from|to: the build also renames a file (gates must see both paths).
+    if ($env:RELAY_STUB_MOVE -match '^(.+)\|(.+)$') { & git mv $Matches[1] $Matches[2] 2>&1 | Out-Null }
 }

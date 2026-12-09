@@ -21,13 +21,14 @@
 #   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
 #   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
 #   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
+#   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -52,7 +53,9 @@ param(
     # For 'autopilot': wait for another run on the same branch instead of stopping.
     [switch]$Wait,
     # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
-    [string]$Out = ''
+    [string]$Out = '',
+    # Who approves or answers (approve); default: git user.name.
+    [string]$By = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -117,6 +120,13 @@ if ($config.dashboard) {
 }
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
+# Exit code of an autopilot run that ends early on purpose: 3 = waiting at a
+# gate, 4 = budget or stop switch. 0 or 1 otherwise (1 comes from a throw).
+$script:runExit = 0
+# Gates: a task whose diff touches one of these paths waits for a person
+# before it is committed. [{ "name": "deps", "paths": ["package.json"] }]
+$gates = @()
+if ($config.gates) { $gates = @($config.gates | Where-Object { $_ -and $_.name -and $_.paths }) }
 
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
@@ -1288,16 +1298,123 @@ function Enter-AutopilotLock([string]$branch, [bool]$wait) {
 
 # Records why a task stopped, commits that note on the integration branch
 # alone and throws, so the run ends with exit code 1.
-function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason) {
-    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree"
+# $line replaces the default QUESTIONS.md line; $code 3 marks a gate (the run
+# then ends with exit code 3 instead of 1).
+function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason, [string]$line = '', [int]$code = 1) {
+    if (-not $line) { $line = "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree" }
+    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
     Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
-    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec stopped") | Out-Null
+    $what = 'stopped'; if ($code -eq 3) { $what = 'waits at a gate' }
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec $what") | Out-Null
     Save-AutopilotSummary $intDir
     # Whatever the push mode: the tasks finished before the stop reach the remote.
     $script:pendingPush = $true
     Push-Integration $intDir $branch
     Update-AutopilotPr $branch $intDir
+    $script:runExit = $code
+    if ($code -eq 3) { throw "Autopilot waits at a gate at task $task of spec ${spec}: $reason. Approve it with: relay approve $spec-t$task" }
     throw "Autopilot stopped at task $task of spec ${spec}: $reason. See $($autopilot.logDir)/QUESTIONS.md on $branch."
+}
+
+# ---------------------------------------------------------------------------
+# Gates: risky changes wait for a person (docs/AUTOPILOT.md#server-mode)
+# ---------------------------------------------------------------------------
+
+# Small JSON maps in .relay/ (key -> object), read as a hashtable.
+function Read-RelayMap([string]$name) {
+    $map = [ordered]@{}
+    $path = Join-Path (Join-Path $root '.relay') $name
+    if (-not (Test-Path $path)) { return $map }
+    $text = [System.IO.File]::ReadAllText($path)
+    if (-not $text.Trim()) { return $map }
+    foreach ($prop in ($text | ConvertFrom-Json).PSObject.Properties) { $map[$prop.Name] = $prop.Value }
+    return $map
+}
+
+function Save-RelayMap([string]$name, $map) {
+    $dir = Join-Path $root '.relay'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $obj = New-Object PSObject
+    foreach ($key in $map.Keys) { $obj | Add-Member -NotePropertyName $key -NotePropertyValue $map[$key] }
+    $path = Join-Path $dir $name
+    [System.IO.File]::WriteAllText("$path.tmp", (ConvertTo-Json -InputObject $obj -Depth 6) + "`n", (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force "$path.tmp" $path
+}
+
+# Glob as in .gitignore: '*' and '?' stay inside one folder, '**' crosses
+# folders; a pattern without '/' matches the file name in any folder.
+function ConvertTo-GlobRegex([string]$pattern) {
+    $p = $pattern.Replace('\', '/').TrimStart('/')
+    # 'migrations/' means everything in such a folder.
+    if ($p.EndsWith('/')) { $p += '**' }
+    $anchored = $p.Contains('/')
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $p.Length) {
+        $c = $p[$i]
+        if ($c -eq '*' -and $i + 1 -lt $p.Length -and $p[$i + 1] -eq '*') {
+            if ($i + 2 -lt $p.Length -and $p[$i + 2] -eq '/') { [void]$sb.Append('(?:.*/)?'); $i += 3 }
+            else { [void]$sb.Append('.*'); $i += 2 }
+            continue
+        }
+        if ($c -eq '*') { [void]$sb.Append('[^/]*') }
+        elseif ($c -eq '?') { [void]$sb.Append('[^/]') }
+        else { [void]$sb.Append([regex]::Escape([string]$c)) }
+        $i++
+    }
+    if ($anchored) { return '^' + $sb.ToString() + '$' }
+    return '^(?:.*/)?' + $sb.ToString() + '$'
+}
+
+# Files a task changed in its worktree: commits since the integration branch
+# plus everything not committed yet (new files included).
+function Get-TaskChangedFiles([string]$worktree, [string]$base) {
+    # --no-renames and both sides of a rename: moving a gated file out of a
+    # gated folder must still count. A failing git stops the task (fail closed).
+    $diff = Invoke-Quiet 'git' @('-C', $worktree, 'diff', '--name-only', '--no-renames', "$base...HEAD")
+    $status = Invoke-Quiet 'git' @('-C', $worktree, 'status', '--porcelain', '--untracked-files=all')
+    if ($diff.code -ne 0 -or $status.code -ne 0) { throw "Could not list the changed files of $worktree for the gates: $($diff.output) $($status.output)" }
+    $files = @($diff.output -split "`n") + @(@($status.output -split "`n") | Where-Object { $_.Length -gt 3 } | ForEach-Object {
+        $path = $_.Substring(3)
+        if ($path -match '^(.+) -> (.+)$') { $Matches[1]; $Matches[2] } else { $path }
+    })
+    # Invoke-Quiet mixes stderr in; git warnings are no paths.
+    return @($files | Where-Object { $_ -and $_.Trim() -and $_ -notmatch '^(warning|hint):' } | ForEach-Object { ($_.Trim() -replace '^"|"$', '').Replace('\', '/') } |
+             Where-Object { $_ -notlike '.relay/*' } | Select-Object -Unique)
+}
+
+# Returns one entry { name, files } per gate that matches a changed file.
+function Get-GateHits([string[]]$files) {
+    $hits = @()
+    foreach ($gate in $gates) {
+        $regexes = @(@($gate.paths) | ForEach-Object { ConvertTo-GlobRegex ([string]$_) })
+        $matched = @($files | Where-Object { $f = $_; @($regexes | Where-Object { $f -match $_ }).Count -gt 0 })
+        if ($matched.Count -gt 0) { $hits += [pscustomobject][ordered]@{ name = [string]$gate.name; files = @($matched) } }
+    }
+    return $hits
+}
+
+# Who acts: -By, else the git user name, else the login name.
+function Get-RelayActor([string]$by) {
+    if ($by) { return $by }
+    $name = (Invoke-Quiet 'git' @('-C', $root, 'config', 'user.name')).output
+    if ($name -and $name.Trim()) { return $name.Trim() }
+    if ($env:USERNAME) { return $env:USERNAME }
+    return [string]$env:USER
+}
+
+# relay approve 004-t2: records the approval of a waiting gate.
+function Invoke-RelayApprove([string]$key, [string]$by) {
+    if ($key -notmatch '^\d{3,}-t\d+$') { throw "Name the task as <spec>-t<task>, e.g.: relay approve 004-t2" }
+    $pending = Read-RelayMap 'gates.json'
+    if (-not $pending.Contains($key)) { throw "No gate is waiting for $key. Waiting: $(if ($pending.Count) { @($pending.Keys) -join ', ' } else { 'none' })" }
+    $approvals = Read-RelayMap 'approvals.json'
+    $actor = Get-RelayActor $by
+    # The gate id ties the approval to this gate; a later gate on the same
+    # task needs a new approval.
+    $approvals[$key] = [pscustomobject][ordered]@{ by = $actor; time = (Get-Date).ToString('o'); gate = [string]$pending[$key].id }
+    Save-RelayMap 'approvals.json' $approvals
+    Write-Host "Gate of $key approved by $actor. The next run (autopilot or queue run) commits it without building it again."
 }
 
 # Build, checks and review for one task, up to maxRounds feedback rounds,
@@ -1307,6 +1424,34 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $taskBranch = "task/$spec-t$task"
+    # A task that stopped at a gate: wait for the approval, then ship the
+    # kept worktree without building it again. Checked before the worktree
+    # is made, so a deleted worktree is noticed.
+    $key = "$spec-t$task"
+    $pendingGates = Read-RelayMap 'gates.json'
+    $approvals = Read-RelayMap 'approvals.json'
+    $approved = $null
+    $gateInfo = $null
+    if ($pendingGates.Contains($key) -and [string]$pendingGates[$key].branch -eq $branch) { $gateInfo = $pendingGates[$key] }
+    if ($gateInfo -and -not (Test-Path $worktree)) {
+        Write-Warning "The worktree of $key is gone; dropping its gate and approval and building the task again."
+        $pendingGates.Remove($key); Save-RelayMap 'gates.json' $pendingGates
+        if ($approvals.Contains($key)) { $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals }
+        $gateInfo = $null
+    }
+    if ($gateInfo) {
+        # An approval counts only for the gate it was given for (same id).
+        if (-not ($approvals.Contains($key) -and [string]$approvals[$key].gate -eq [string]$gateInfo.id)) {
+            $script:runExit = 3
+            throw "Autopilot waits at a gate at task $task of spec ${spec}: $((@($gateInfo.gates) | ForEach-Object { $_.name }) -join ', '). Approve it with: relay approve $key"
+        }
+        $approved = $approvals[$key]
+        $builds = [int]$gateInfo.builds; $round = [int]$gateInfo.rounds
+        Write-Host "[$key] gate approved by $($approved.by); shipping the kept worktree"
+        # The gate note was committed on the integration branch after this
+        # worktree was made; take it in first (the work is not committed yet).
+        Invoke-GitChecked @('-C', $worktree, 'merge', '-q', '--ff-only', $branch) | Out-Null
+    }
     if (-not (Test-Path $worktree)) {
         Invoke-GitChecked @('-C', $intDir, 'worktree', 'add', '-q', '-B', $taskBranch, $worktree, $branch) | Out-Null
     }
@@ -1317,9 +1462,10 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     $model = ''
     if (Get-Command Get-TaskModel -ErrorAction SilentlyContinue) { $model = Get-TaskModel $specFile $task }
     $specRel = "docs/specs/$($specFile.Name)"
-    $round = 0; $missing = 0; $builds = 0
+    $missing = 0
     $needBuild = $true
-    while ($true) {
+    if (-not $approved) { $round = 0; $builds = 0 }
+    while (-not $approved) {
         if ($needBuild) {
             $builds++
             $prompt = "Implement task $task of $specRel. This is an unattended run: nobody can answer questions."
@@ -1372,6 +1518,20 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         Stop-AutopilotTask $spec $task $intDir $branch $worktree 'the build agent did not tick the task'
     }
     $message = "feat: $($heading.Matches[0].Groups[2].Value.Trim()) (spec $spec, task $task)"
+    if (-not $approved) {
+        $hits = @(Get-GateHits (Get-TaskChangedFiles $worktree $branch))
+        if ($hits.Count -gt 0) {
+            # A new gate never inherits an older approval.
+            if ($approvals.Contains($key)) { $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals }
+            $pendingGates[$key] = [pscustomobject][ordered]@{
+                id = [guid]::NewGuid().ToString('N'); spec = $spec; task = $task; branch = $branch; worktree = $worktree; time = (Get-Date).ToString('o')
+                builds = $builds; rounds = $round; gates = @($hits)
+            }
+            Save-RelayMap 'gates.json' $pendingGates
+            $names = @($hits | ForEach-Object { "$($_.name) ($(@($_.files) -join ', '))" }) -join '; '
+            Stop-AutopilotTask $spec $task $intDir $branch $worktree "gate $names" "- ${key}: gate ${names}: waiting for approval" 3
+        }
+    }
     foreach ($item in @(Get-OpenAcceptance $wtSpec $task)) {
         Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: open acceptance item: $item"
     }
@@ -1380,6 +1540,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     }
     $note = "- $(Get-Date -Format 'yyyy-MM-dd HH\:mm') - $spec-t$task - checks ok - $builds build(s), $round feedback round(s)"
     if ($model) { $note += ", model $model" }
+    if ($approved) { $note += ", gate $((@($pendingGates[$key].gates) | ForEach-Object { $_.name }) -join ', ') approved by $($approved.by)" }
     Add-AutopilotLine $worktree 'LOG.md' 'Autopilot log' $note
     if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
     Invoke-GitChecked @('-C', $worktree, 'add', '-A') | Out-Null
@@ -1387,6 +1548,10 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     Invoke-GitChecked @('-C', $worktree, 'rebase', '-q', $branch) | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'merge', '-q', '--ff-only', $taskBranch) | Out-Null
     $script:pendingPush = $true
+    if ($approved) {
+        $pendingGates.Remove($key); Save-RelayMap 'gates.json' $pendingGates
+        $approvals = Read-RelayMap 'approvals.json'; $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals
+    }
     if ($autopilot.push -eq 'task') {
         # The summary goes into the same push, so a task means one push.
         Save-AutopilotSummary $intDir
@@ -1535,6 +1700,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     }
 
     $script:runSpecs = $specs
+    $script:runExit = 0
     $lockPath = Enter-AutopilotLock $branch $wait
     try {
         $script:unattended = $true
@@ -1696,8 +1862,19 @@ function Invoke-RelayQueueRun {
         return 0
     }
     $jobs = @(Read-RelayQueue)
-    $job = $jobs | Where-Object { @('waiting', 'running') -contains [string]$_.state } | Select-Object -First 1
+    $job = $jobs | Where-Object { @('waiting', 'running', 'gate') -contains [string]$_.state } | Select-Object -First 1
     if (-not $job) { Write-Host "No waiting job in the queue."; return 0 }
+    if ($job.state -eq 'gate') {
+        # A job at a gate blocks the queue until a person approves it: later
+        # jobs could build on code that still changes (spec 004).
+        $pendingGates = Read-RelayMap 'gates.json'
+        $approvals = Read-RelayMap 'approvals.json'
+        $waitingKeys = @($pendingGates.Keys | Where-Object { [string]$pendingGates[$_].branch -eq [string]$job.branch -and -not ($approvals.Contains($_) -and [string]$approvals[$_].gate -eq [string]$pendingGates[$_].id) })
+        if ($waitingKeys.Count -gt 0) {
+            Write-Host "Job $($job.id) waits at a gate: $($waitingKeys -join ', '). Approve with: relay approve $($waitingKeys[0])"
+            return 0
+        }
+    }
     if ($job.state -eq 'running') {
         # The job's process may still be busy before it takes the branch lock
         # (spec checks); same rule as for locks: alive on this host = active.
@@ -1717,6 +1894,7 @@ function Invoke-RelayQueueRun {
         Invoke-RelayAutopilot (@($job.specs) -join ',') ([string]$job.branch) $false $false | Out-Host
     } catch {
         $state = 'stopped'; $reason = $_.Exception.Message; $code = 1
+        if ($script:runExit -eq 3) { $state = 'gate'; $code = 3 }
         # Lost the race for the branch lock: the job did not run, so it waits.
         if ($reason -like 'Another autopilot run is active*') { $state = 'waiting'; $code = 0 }
         Write-Host $reason
@@ -1942,8 +2120,16 @@ switch ($Command) {
     'retro'    { Invoke-RelayRetro }
     'log'      { Invoke-RelayLog $Last }
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
-    'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
+    'autopilot' {
+        try { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
+        catch {
+            # A gate (3) or a budget (4) is an expected end, not an error.
+            if ($script:runExit -gt 1) { Write-Host $_.Exception.Message; exit $script:runExit }
+            throw
+        }
+    }
     'dashboard' { Invoke-RelayDashboard $Branch $Out }
+    'approve'  { Invoke-RelayApprove $Target $By }
     'queue'    {
         $code = Invoke-RelayQueue $Target $Second $Branch
         if ($code) { exit $code }

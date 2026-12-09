@@ -56,5 +56,11 @@
     "files": [],
     "lines": 15,
     "refreshSeconds": 0
-  }
+  },
+  "gates": [
+    { "name": "dependencies", "paths": ["*.csproj", "*.fsproj", "*.sln", "packages.lock.json", "Directory.Packages.props", "Directory.Build.props", "nuget.config"] },
+    { "name": "ci", "paths": [".github/workflows/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile"] },
+    { "name": "migrations", "paths": ["**/migrations/**"] },
+    { "name": "security", "paths": ["**/*auth*", "**/*auth*/**", "**/*security*", "**/*security*/**", "**/*crypto*", "**/*crypto*/**"] }
+  ]
 }

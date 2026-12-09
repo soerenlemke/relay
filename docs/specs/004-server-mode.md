@@ -54,7 +54,7 @@ dashboard shows.
         runs on the next call
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 2 - Gates for risky changes
+### [x] Task 2 - Gates for risky changes
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -73,12 +73,12 @@ dashboard shows.
   agent writes.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] A task that touches a gated file is not committed, exit code 3, the gate
+  - [x] A task that touches a gated file is not committed, exit code 3, the gate
         is in `QUESTIONS.md`
-  - [ ] After `relay approve`, the next run commits the kept worktree without a
+  - [x] After `relay approve`, the next run commits the kept worktree without a
         new build and continues
-  - [ ] A task outside all gates runs as before
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] A task outside all gates runs as before
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 3 - Question channel: GitHub issue and notify command
 
@@ -241,3 +241,4 @@ dashboard shows.
 
 <!-- The build agent appends one line per finished task. -->
 - Task 1: `.relay/queue.json` with `queue`, `queue add`, `queue run`, `queue remove`; a running job records pid and host so a second `queue run` leaves it alone, ids never repeat (`.relay/queue-next-id`), branch names are checked (`Assert-BranchName`, also for `autopilot -Branch`) because a name like `--force` would reach git as an option. The new positional parameter is called `$Second` (`$Value` collided with a script variable).
+- Task 2: config `gates` (glob like .gitignore; a pattern without '/' matches the file name in any folder, a trailing '/' means the folder); pending gates in `.relay/gates.json` with an id, `relay approve` writes `.relay/approvals.json` bound to that id; changed files include both sides of renames and the check fails closed; a gated queue job blocks the queue (recommendation). Outside the file list: `tests/stubs/agent-stub.ps1` got `RELAY_STUB_MOVE` so the smoke test can rename a gated file.

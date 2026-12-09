@@ -57,5 +57,11 @@
     "files": [],
     "lines": 15,
     "refreshSeconds": 0
-  }
+  },
+  "gates": [
+    { "name": "dependencies", "paths": ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", ".npmrc"] },
+    { "name": "ci", "paths": [".github/workflows/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile"] },
+    { "name": "migrations", "paths": ["**/migrations/**"] },
+    { "name": "security", "paths": ["**/*auth*", "**/*auth*/**", "**/*security*", "**/*security*/**", "**/*crypto*", "**/*crypto*/**"] }
+  ]
 }

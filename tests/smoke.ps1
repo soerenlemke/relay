@@ -620,6 +620,79 @@ try {
     $msg = Get-ThrownMessage { & $relay queue remove '1' }
     Check ($msg -like '*only waiting jobs*') "queue remove refuses a finished job ($msg)"
 
+    # --- gates ----------------------------------------------------------------------
+    Write-Host ''
+    Write-Host '# gates'
+    Check (@($config.gates | Where-Object { $_.name -eq 'dependencies' -and @($_.paths) -contains 'Cargo.toml' }).Count -eq 1) 'preset rust ships a dependencies gate'
+    New-OneTaskSpec '017' 'Gated'; New-OneTaskSpec '018' 'Free'; New-OneTaskSpec '019' 'Qgate'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'gate specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $savedConfig = Read-Text $configPath
+    $config = $savedConfig | ConvertFrom-Json
+    # The stub build ticks the spec, so a gate on the spec file trips.
+    $config | Add-Member -NotePropertyName gates -NotePropertyValue @([pscustomobject]@{ name = 'specgate'; paths = @('docs/specs/017-*.md', '**/019-*.md') }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    function Invoke-RelayChild([string[]]$relayArgs) {
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $o = (& $psExe -NoProfile -File $relay @relayArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"; return @{ code = $LASTEXITCODE; out = $o } }
+        finally { $ErrorActionPreference = $oldEap }
+    }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 3) "gate: exit code 3 ($($r.code): $($r.out))"
+    Invoke-Git fetch -q origin | Out-Null
+    $gq = (Invoke-Git show origin/g1:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($gq -match '017-t1: gate specgate \(docs/specs/017-gated\.md\): waiting for approval') "gate: QUESTIONS.md names the gate and the files ($gq)"
+    Check (((Invoke-Git log --format=%s origin/g1) -join "`n") -notmatch 'spec 017, task 1') 'gate: the task is not committed'
+    Check (Test-Path (Join-Path $tmp 'demo-017-t1')) 'gate: worktree kept'
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 3 -and $r.out -match 'relay approve 017-t1') "gate: without approval the next run waits again ($($r.code))"
+    Check (@(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) 'gate: no second build while waiting'
+    $msg = Get-ThrownMessage { & $relay approve '018-t1' }
+    Check ($msg -like '*No gate is waiting for 018-t1*') "approve refuses a task without a gate ($msg)"
+    & $relay approve '017-t1' -By 'Ann' | Out-Null
+    $r = Invoke-RelayChild @('autopilot', '017,018', '-Branch', 'g1')
+    Check ($r.code -eq 0) "gate: after approval the run goes on ($($r.code): $($r.out))"
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' })
+    Check ($agentLines.Count -eq 2 -and $agentLines[1] -like '*018-free.md*') "gate: approved task not built again, the next spec built ($($agentLines.Count))"
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/g1) -join "`n"
+    Check ($subjects -match 'Gated step \(spec 017, task 1\)' -and $subjects -match 'Free step \(spec 018, task 1\)') 'gate: approved task committed, task outside the gates as before'
+    Check (((Invoke-Git show origin/g1:docs/autopilot/LOG.md) -join "`n") -match '017-t1 .*gate specgate approved by Ann') 'gate: LOG.md names who approved'
+    Check (-not (Test-Path (Join-Path $tmp 'demo-017-t1'))) 'gate: worktree removed after shipping'
+    # In the queue: a gated job waits until it is approved and blocks the queue.
+    & $relay queue add '019' -Branch 'g2' | Out-Null
+    $r = Invoke-RelayChild @('queue', 'run')
+    $gjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'g2' }
+    Check ($r.code -eq 3 -and $gjob.state -eq 'gate') "queue: a job at a gate is in state gate ($($r.code), $($gjob.state))"
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'waits at a gate: 019-t1') "queue run: a gated job waits ($out)"
+    & $relay approve '019-t1' | Out-Null
+    & $relay queue run | Out-Null
+    $gjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'g2' }
+    Check ($gjob.state -eq 'done') "queue: after approval the gated job is done ($($gjob.state))"
+    # Moving a gated file elsewhere still trips its gate (both sides of a rename count).
+    New-OneTaskSpec '020' 'Mover'
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'mover spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.gates = @([pscustomobject]@{ name = 'old'; paths = @('task2.txt') }, [pscustomobject]@{ name = 'dirgate'; paths = @('nested/') })
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $env:RELAY_STUB_MOVE = 'task2.txt|elsewhere.txt'
+    $r = Invoke-RelayChild @('autopilot', '020', '-Branch', 'g3')
+    $env:RELAY_STUB_MOVE = ''
+    Check ($r.code -eq 3 -and $r.out -match 'gate old \(task2\.txt\)') "gate: a renamed gated file trips the gate ($($r.code))"
+    # The kept worktree deleted: gate and approval are dropped, the task is built again.
+    & $relay approve '020-t1' | Out-Null
+    Invoke-Git worktree remove --force (Join-Path $tmp 'demo-020-t1') | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '020', '-Branch', 'g3')
+    Check ($r.code -eq 0 -and $r.out -match 'worktree of 020-t1 is gone' -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) "gate: a deleted worktree is built again ($($r.code))"
+    Check (-not ((Read-Text (Join-Path $repo '.relay/approvals.json')) -match '020-t1')) 'gate: the old approval is dropped with its worktree'
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+
     # --- dashboard ----------------------------------------------------------------
     Write-Host ''
     Write-Host '# dashboard'

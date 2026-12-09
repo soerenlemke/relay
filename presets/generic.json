@@ -54,5 +54,10 @@
     "files": [],
     "lines": 15,
     "refreshSeconds": 0
-  }
+  },
+  "gates": [
+    { "name": "ci", "paths": [".github/workflows/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile"] },
+    { "name": "migrations", "paths": ["**/migrations/**"] },
+    { "name": "security", "paths": ["**/*auth*", "**/*auth*/**", "**/*security*", "**/*security*/**", "**/*crypto*", "**/*crypto*/**"] }
+  ]
 }
