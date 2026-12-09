@@ -771,6 +771,77 @@ try {
     Invoke-Git fetch -q origin | Out-Null
     Check ($r.code -eq 0 -and ((Invoke-Git log --format=%s origin/c4) -join "`n") -match 'Wait step \(spec 024, task 1\)') "channel: after answerHours the task is built ($($r.code))"
     Check (((Invoke-Git show origin/c4:docs/autopilot/QUESTIONS.md) -join "`n") -match '024-t1: no answer after 0 h: open questions built with their recommendation') 'channel: built with the recommendation and marked so'
+
+    # --- budgets and stop switch -----------------------------------------------------
+    Write-Host ''
+    Write-Host '# budgets, stop'
+    Check ($config.budget.maxTasks -eq 30) 'preset ships a budget'
+    $twoTasks = "# 025 - Budget`n`n**Status:** approved`n`n## Tasks`n`n" +
+        "### [ ] Task 1 - Budget one`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n" +
+        "### [ ] Task 2 - Budget two`n`n- **Files:** ``task2.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/025-budget.md'), $twoTasks, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'budget spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = Read-Text $configPath | ConvertFrom-Json
+    $config.notify.command = ''
+    $config | Add-Member -NotePropertyName budget -NotePropertyValue ([pscustomobject]@{ maxTasks = 1; maxMinutes = 0; maxPushes = 0; maxCostUsd = 0 }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '025', '-Branch', 'b1')
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/b1) -join "`n"
+    Check ($r.code -eq 4 -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 1) "budget maxTasks 1: one task built, exit code 4 ($($r.code))"
+    Check ($subjects -match 'Budget one \(spec 025, task 1\)' -and $subjects -notmatch 'spec 025, task 2') 'budget: the finished task is pushed'
+    Check (((Invoke-Git show origin/b1:docs/autopilot/QUESTIONS.md) -join "`n") -match 'run stopped before the next task: budget maxTasks \(1\) reached after 1 task') 'budget: reason in QUESTIONS.md'
+    $config.budget.maxTasks = 0
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    # Stop switch: no agent starts, the queue does nothing, until it is cleared.
+    & $relay stop -By 'Ann' | Out-Null
+    Check (Test-Path (Join-Path $repo '.relay/STOP')) 'relay stop writes .relay/STOP'
+    $out = (& $relay status 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch set by Ann') "status shows the stop switch ($out)"
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('autopilot', '025', '-Branch', 'b1')
+    Check ($r.code -eq 4 -and $r.out -match 'stop switch set by Ann' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "stop: no agent starts, exit code 4 ($($r.code))"
+    & $relay queue add '025' -Branch 'b1' | Out-Null
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch is set' -and @(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) "stop: queue run does nothing ($out)"
+    & $relay stop -Clear | Out-Null
+    Check (-not (Test-Path (Join-Path $repo '.relay/STOP'))) 'relay stop -Clear removes the switch'
+    & $relay queue run | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    Check (((Invoke-Git log --format=%s origin/b1) -join "`n") -match 'Budget two \(spec 025, task 2\)') 'stop cleared: the run goes on'
+    # /relay stop by the owner pauses a queue job: it waits, and goes on after -Clear.
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/026-pause.md'), ($twoTasks -replace '025 - Budget', '026 - Pause' -replace 'Budget (one|two)', 'Pause $1'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'pause spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    [System.IO.File]::WriteAllText($comments, '[{"id":301,"user":{"login":"owner"},"body":"/relay stop"}]', $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_GH_COMMENTS = $comments
+    & $relay queue add '026' -Branch 'b2' | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-RelayChild @('queue', 'run')
+    $pjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'b2' }
+    Check ($r.code -eq 4 -and $pjob.state -eq 'waiting' -and (Test-Path (Join-Path $repo '.relay/STOP')) -and @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before | Where-Object { $_ -like 'copilot|*' }).Count -eq 0) "stop by comment: the job waits, no agent ($($r.code), $($pjob.state))"
+    $out = (& $relay queue run 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'Stop switch is set') 'stop by comment: queue run does nothing'
+    & $relay stop -Clear | Out-Null
+    & $relay queue run | Out-Null
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_COMMENTS = ''
+    $pjob = @(Get-QueueJobs) | Where-Object { $_.branch -eq 'b2' }
+    Check ($pjob.state -eq 'done') "stop by comment: after -Clear the same job is done ($($pjob.state))"
+    # maxPushes with push mode task: one task, one push, then the stop.
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/027-pushes.md'), ($twoTasks -replace '025 - Budget', '027 - Pushes' -replace 'Budget (one|two)', 'Pushes $1'), $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'pushes spec' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config.budget.maxPushes = 1
+    $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue 'task' -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $r = Invoke-RelayChild @('autopilot', '027', '-Branch', 'b3')
+    Check ($r.code -eq 4 -and $r.out -match 'budget maxPushes \(1\) reached after 1 push') "budget maxPushes: stops after one push ($($r.code))"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- dashboard ----------------------------------------------------------------

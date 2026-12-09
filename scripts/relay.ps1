@@ -22,13 +22,14 @@
 #   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
 #   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
 #   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
+#   .\scripts\relay.ps1 stop [-Clear]                      emergency stop: runs stop before the next task
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -52,6 +53,8 @@ param(
     [switch]$DryRun,
     # For 'autopilot': wait for another run on the same branch instead of stopping.
     [switch]$Wait,
+    # For 'stop': remove the stop switch again.
+    [switch]$Clear,
     # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
     [string]$Out = '',
     # Who approves or answers (approve); default: git user.name.
@@ -136,6 +139,18 @@ if ($config.notify) {
     if ($null -ne $config.notify.answerHours -and "$($config.notify.answerHours)" -ne '') { $notify.answerHours = [double]$config.notify.answerHours }
     if ($config.notify.maintainers) { $notify.maintainers = @($config.notify.maintainers | Where-Object { $_ }) }
 }
+# Budget per autopilot run, checked before each task; 0 means no limit.
+# maxCostUsd counts only what the agent reports (Claude Code JSON output).
+$budget = @{ maxTasks = 0; maxMinutes = 0; maxPushes = 0; maxCostUsd = 0 }
+if ($config.budget) {
+    foreach ($key in @('maxTasks', 'maxMinutes', 'maxPushes', 'maxCostUsd')) {
+        if ($null -ne $config.budget.$key -and "$($config.budget.$key)" -ne '') { $budget[$key] = [double]$config.budget.$key }
+    }
+}
+# Counters of the current run for the budget; runStopKind says what ended a
+# run with exit code 4: 'switch' (the job waits) or 'budget' (job stopped).
+$script:runStopKind = ''
+$script:runTasks = 0; $script:runPushes = 0; $script:runCost = 0.0; $script:runStarted = Get-Date
 # The queue job being run (its issue is the question channel), or $null.
 $script:currentJob = $null
 # Set when a run ends early to wait for answers (exit code 0, job keeps waiting).
@@ -817,6 +832,11 @@ function Invoke-RelayStatus {
             Write-Host "Autopilot running on $($lock.branch) since $($lock.started) (pid $($lock.pid))."
         }
     }
+    $stop = Get-RelayStop
+    if ($stop) {
+        Write-Host ""
+        Write-Host "Stop switch set by $($stop.by) ($(Format-RelayTime $stop.time)): runs stop before the next task. Clear it with: relay stop -Clear"
+    }
 }
 
 # Checks what relay needs (FAIL) and what is optional (WARN). Returns $true
@@ -1269,6 +1289,57 @@ function Push-Integration([string]$intDir, [string]$branch) {
     if (-not $script:pendingPush) { return }
     Invoke-GitChecked @('-C', $intDir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
     $script:pendingPush = $false
+    $script:runPushes++
+}
+
+# The stop switch (.relay/STOP) as an object, $null when it is not set.
+function Get-RelayStop {
+    $path = Join-Path $root '.relay/STOP'
+    if (-not (Test-Path $path)) { return $null }
+    try { return (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { return [pscustomobject]@{ by = 'unknown'; time = ''; via = '' } }
+}
+
+# relay stop [-Clear] [-By name]
+function Invoke-RelayStop([bool]$clear, [string]$by) {
+    $path = Join-Path $root '.relay/STOP'
+    if ($clear) {
+        if (Test-Path $path) { Remove-Item -Force $path; Write-Host "Stop switch cleared; runs and the queue go on." }
+        else { Write-Host "The stop switch is not set." }
+        return
+    }
+    Set-RelayStop $by 'command line'
+}
+
+# Why the run must stop before the next task: the stop switch or a budget.
+# Returns '' when it may go on.
+function Get-RunLimitReason {
+    $stop = Get-RelayStop
+    if ($stop) { return "stop switch set by $($stop.by) ($(Format-RelayTime $stop.time))" }
+    $minutes = ((Get-Date) - $script:runStarted).TotalMinutes
+    if ($budget.maxTasks -gt 0 -and $script:runTasks -ge $budget.maxTasks) { return "budget maxTasks ($($budget.maxTasks)) reached after $($script:runTasks) task(s)" }
+    if ($budget.maxMinutes -gt 0 -and $minutes -ge $budget.maxMinutes) { return "budget maxMinutes ($($budget.maxMinutes)) reached after $([int]$minutes) minute(s)" }
+    if ($budget.maxPushes -gt 0 -and $script:runPushes -ge $budget.maxPushes) { return "budget maxPushes ($($budget.maxPushes)) reached after $($script:runPushes) push(es)" }
+    if ($budget.maxCostUsd -gt 0 -and $script:runCost -ge $budget.maxCostUsd) { return "budget maxCostUsd ($($budget.maxCostUsd)) reached at $([math]::Round($script:runCost, 2)) USD" }
+    return ''
+}
+
+# Ends the run cleanly before the next task: reason in QUESTIONS.md, summary,
+# push (also past maxPushes, so no finished work stays local), exit code 4.
+function Stop-AutopilotRun([string]$intDir, [string]$branch, [string]$reason) {
+    $line = "- run stopped before the next task: $reason"
+    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
+    Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', 'docs(autopilot): run stopped') | Out-Null
+    $script:pendingPush = $true
+    Save-AutopilotSummary $intDir
+    Push-Integration $intDir $branch
+    Update-AutopilotPr $branch $intDir
+    Send-RelayMessage $branch ($line -replace '^- ', '')
+    $script:runExit = 4
+    $script:runStopKind = 'budget'
+    if ($reason -like 'stop switch*') { $script:runStopKind = 'switch' }
+    throw "Autopilot stopped: $reason. Pushed $branch."
 }
 
 # One lock file per integration branch in .relay/, so a second autopilot run
@@ -2008,7 +2079,16 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     $script:runSpecs = $specs
     $script:runExit = 0
     $script:runHold = ''
+    $script:runTasks = 0; $script:runPushes = 0; $script:runCost = 0.0; $script:runStopKind = ''
+    # The stop switch set before the start: nothing is checked out or pushed.
+    $stop = Get-RelayStop
+    if ($stop) {
+        $script:runExit = 4; $script:runStopKind = 'switch'
+        throw "Autopilot stopped: stop switch set by $($stop.by) ($(Format-RelayTime $stop.time)). Clear it with: relay stop -Clear"
+    }
     $lockPath = Enter-AutopilotLock $branch $wait
+    # Waiting for the lock (-Wait) does not count toward maxMinutes.
+    $script:runStarted = Get-Date
     try {
         $script:unattended = $true
         $intDir = Initialize-Integration $branch
@@ -2023,8 +2103,11 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
                 # Before each task: new /relay comments, open spec questions
                 # (asked first, so answers land under them), answers into QUESTIONS.md.
                 Sync-RelayChannel $script:currentJob
+                $limit = Get-RunLimitReason
+                if ($limit) { Stop-AutopilotRun $intDir $branch $limit }
                 if (Test-QuestionHold $spec $intDir $branch $nextTask) { break }
                 Write-RelayAnswers $intDir
+                $script:runTasks++
                 Invoke-AutopilotTask $spec $nextTask $intDir $branch
             }
             if ($script:runHold) { break }
@@ -2171,6 +2254,11 @@ function Get-ActiveAutopilotLocks {
 # Runs at most one job: the oldest that is not finished. A timer calls this
 # every few minutes. Returns the exit code of the run (0 when nothing ran).
 function Invoke-RelayQueueRun {
+    $stop = Get-RelayStop
+    if ($stop) {
+        Write-Host "Stop switch is set (by $($stop.by), $(Format-RelayTime $stop.time)); nothing runs. Clear it with: relay stop -Clear"
+        return 0
+    }
     $active = @(Get-ActiveAutopilotLocks)
     if ($active.Count -gt 0) {
         Write-Host "An autopilot run is active on $($active[0].branch) since $(Format-RelayTime $active[0].started); nothing started."
@@ -2213,6 +2301,12 @@ function Invoke-RelayQueueRun {
     } catch {
         $state = 'stopped'; $reason = $_.Exception.Message; $code = 1
         if ($script:runExit -eq 3) { $state = 'gate'; $code = 3 }
+        if ($script:runExit -eq 4) {
+            $code = 4
+            # The stop switch pauses the job; relay stop -Clear lets it go on.
+            # A budget stop stays stopped, or the timer would restart it at once.
+            if ($script:runStopKind -eq 'switch') { $state = 'waiting' }
+        }
         # Lost the race for the branch lock: the job did not run, so it waits.
         if ($reason -like 'Another autopilot run is active*') { $state = 'waiting'; $code = 0 }
         Write-Host $reason
@@ -2456,6 +2550,7 @@ switch ($Command) {
     }
     'dashboard' { Invoke-RelayDashboard $Branch $Out }
     'approve'  { Invoke-RelayApprove $Target $By }
+    'stop'     { Invoke-RelayStop ([bool]$Clear) $By }
     'queue'    {
         $code = Invoke-RelayQueue $Target $Second $Branch
         if ($code) { exit $code }

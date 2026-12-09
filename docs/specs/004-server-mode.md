@@ -105,7 +105,7 @@ dashboard shows.
         `QUESTIONS.md`
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 4 - Budgets and emergency stop
+### [x] Task 4 - Budgets and emergency stop
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -117,11 +117,11 @@ dashboard shows.
   `queue run` does nothing until `relay stop -Clear`.
 - **Tests at:** autopilot and `relay stop` in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] `maxTasks: 1` with two open tasks: one task built, exit code 4, reason
+  - [x] `maxTasks: 1` with two open tasks: one task built, exit code 4, reason
         recorded, work pushed
-  - [ ] With `.relay/STOP` no agent starts; after `relay stop -Clear` the run
+  - [x] With `.relay/STOP` no agent starts; after `relay stop -Clear` the run
         goes on
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 5 - Run record
 
@@ -243,3 +243,4 @@ dashboard shows.
 - Task 1: `.relay/queue.json` with `queue`, `queue add`, `queue run`, `queue remove`; a running job records pid and host so a second `queue run` leaves it alone, ids never repeat (`.relay/queue-next-id`), branch names are checked (`Assert-BranchName`, also for `autopilot -Branch`) because a name like `--force` would reach git as an option. The new positional parameter is called `$Second` (`$Value` collided with a script variable).
 - Task 2: config `gates` (glob like .gitignore; a pattern without '/' matches the file name in any folder, a trailing '/' means the folder); pending gates in `.relay/gates.json` with an id, `relay approve` writes `.relay/approvals.json` bound to that id; changed files include both sides of renames and the check fails closed; a gated queue job blocks the queue (recommendation). Outside the file list: `tests/stubs/agent-stub.ps1` got `RELAY_STUB_MOVE` so the smoke test can rename a gated file.
 - Task 3: one issue per queue job (created at the start, closed when done), messages as comments that start with `<!-- relay -->` and are never read back as commands; `/relay` lines count only from `notify.maintainers` or the repository owner (`user.login`), new comments only (`lastComment`); answers in `.relay/answers.json`, handed to the build through `.relay/answers.md` in the worktree (never on the command line) and written under their question in QUESTIONS.md; an open question of the spec without a decided marker is asked once in a run with a channel and holds the job (exit 0, state waiting) until an answer or `notify.answerHours`, then the recommendation is built and marked; `/relay stop` writes `.relay/STOP` (read in Task 4). `Get-SpecQuestions` was extracted from `relay check`. Outside the file list: `tests/stubs/agent-stub.ps1` keeps a copy of the answers file for the checks.
+- Task 4: config `budget` (0 or missing = no limit; presets 30 tasks, 600 minutes, 20 pushes, cost 0), checked before each task after reading the channel; a limit or the stop switch ends the run with the reason in QUESTIONS.md, summary, push and exit code 4 (the final push may exceed maxPushes so no finished work stays local). `relay stop [-Clear]`; STOP set before a start means nothing is checked out or pushed; a queue job paused by the switch stays `waiting`, a budget stop becomes `stopped` (otherwise the timer would restart it at once).
