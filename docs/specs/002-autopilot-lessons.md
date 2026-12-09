@@ -62,7 +62,7 @@ gets one section per finished spec that a human can test from.
         the lock file is gone afterwards
   - [x] After a run that stops on a task, the lock file is gone
   - [x] `-DryRun` with a held lock reports it and creates no lock
-  - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
+  - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
 ### [x] Task 2 - Push per spec instead of per task
