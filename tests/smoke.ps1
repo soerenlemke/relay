@@ -885,6 +885,59 @@ try {
     $r = Invoke-RelayChild @('autopilot', '027', '-Branch', 'b3')
     Check ($r.code -eq 4 -and $r.out -match 'budget maxPushes \(1\) reached after 1 push') "budget maxPushes: stops after one push ($($r.code))"
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+
+    # --- answer, spec-approve (spec 005) ----------------------------------------------
+    Write-Host ''
+    Write-Host '# answer, spec-approve'
+    & $relay answer '024-t1' 'use port 7070' -By 'Bob' -Branch 'c4' | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    $aq = (Invoke-Git show origin/c4:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($aq -match '(?s)024-t1: open question: [^\n]*\n(  - [^\n]*\n)*  - answer from Bob \([^)]*\): use port 7070') "answer: under its question in QUESTIONS.md on the branch ($aq)"
+    $answersJson = Read-Text (Join-Path $repo '.relay/answers.json')
+    Check ($answersJson -match 'use port 7070' -and $answersJson -match 'Bob') 'answer: stored in .relay/answers.json'
+    $msg = Get-ThrownMessage { & $relay answer '024-t1' 'x' -By "B`n- 024-t1: open question" }
+    Check ($msg -like '*Not a usable name*') "answer refuses a name with a line break ($msg)"
+    # An answer for another spec waits for its own branch.
+    & $relay answer '013-t1' 'later' -By 'Bob' -Branch 'no-such-branch' | Out-Null
+    & $relay answer '024-t1' 'one more' -By 'Bob' -Branch 'c4' | Out-Null
+    $pending = (Read-Text (Join-Path $repo '.relay/answers.json')) | ConvertFrom-Json
+    Check (-not @($pending.'013-t1')[0].recorded -and @($pending.'024-t1')[-1].recorded) 'answer writes only the answers of its own spec'
+    $msg = Get-ThrownMessage { & $relay answer '024;rm' 'x' }
+    Check ($msg -like '*<spec>-t<task>*') "answer refuses a bad task key ($msg)"
+    # spec-approve: a draft spec with an open question.
+    $draft = "# 029 - Draft`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - Draft step`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n- **Which port?** Recommendation: 8080.`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/029-draft.md'), $draft, $utf8)
+    $broken = "# 030 - Broken`n`n**Status:** draft`n`n## Tasks`n`n### [ ] Task 1 - No fields`n`ntext`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'docs/specs/030-broken.md'), $broken, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'draft specs' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $mainBefore = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+    $msg = Get-ThrownMessage { & $relay spec-approve '030' -Decision 'All open questions with their recommendation' -By 'Ann' }
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($msg -like '*FAIL in relay check*' -and (Read-Text (Join-Path $repo 'docs/specs/030-broken.md')) -eq $broken -and (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim() -eq $mainBefore) "spec-approve refuses a spec with a FAIL and changes nothing ($msg)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'All open questions with their recommendation' -By "Ann`n### [ ] Task 9 - x" }
+    Invoke-Git fetch -q origin | Out-Null
+    Check ($msg -like '*Not a usable name*' -and (Read-Text (Join-Path $repo 'docs/specs/029-draft.md')) -eq $draft -and (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim() -eq $mainBefore) "spec-approve refuses a name with a line break, nothing changes ($msg)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'x' -By 'Ann <not-a-mail>' }
+    Check ($msg -like "*only as in 'Name <mail*") "spec-approve refuses a broken Name <mail> ($msg)"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'task1.txt'), "dirty`n", $utf8)
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'All open questions with their recommendation' }
+    Check ($msg -like '*uncommitted changes*') "spec-approve refuses a dirty main folder ($msg)"
+    Invoke-Git checkout -q -- task1.txt | Out-Null
+    & $relay spec-approve '029' -Decision 'All open questions with their recommendation' -By 'Ann Example <ann@example.com>' | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    $approvedText = (Invoke-Git show origin/main:docs/specs/029-draft.md) -join "`n"
+    $today = Get-Date -Format 'yyyy-MM-dd'
+    Check ($approvedText -match [regex]::Escape("**Status:** approved ($today, Ann Example: All open questions with their recommendation)")) "spec-approve: status line ($approvedText)"
+    Check ($approvedText -match ('(?s)## Open questions\s+- \*\*Decided \(' + $today + ', Ann Example\):\*\* All open questions with their recommendation\.?\s*\n- \*\*Which port\?\*\*')) 'spec-approve: Decided bullet first under Open questions'
+    $author = (Invoke-Git log -1 --format='%an <%ae>|%s' origin/main | Select-Object -First 1)
+    $count = (Invoke-Git rev-list --count "$mainBefore..origin/main" | Select-Object -First 1).Trim()
+    Check ($author -eq 'Ann Example <ann@example.com>|spec: 029 approved (Ann Example)' -and $count -eq '1') "spec-approve: one commit on main on the remote with the person as author ($author, $count)"
+    $out = (& $relay check 029 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question' -and $out -notmatch 'not approved') "spec-approve: relay check sees an approved spec with decided questions ($out)"
+    $msg = Get-ThrownMessage { & $relay spec-approve '029' -Decision 'again' }
+    Check ($msg -like '*already approved*') "spec-approve refuses an approved spec ($msg)"
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- dashboard ----------------------------------------------------------------

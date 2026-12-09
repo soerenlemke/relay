@@ -71,7 +71,7 @@ channel always agree.
   - [x] `relay dashboard` output is unchanged for the existing checks
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 2 - Commands the board needs: `answer`, `spec-approve`
+### [x] Task 2 - Commands the board needs: `answer`, `spec-approve`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `relay answer 004-t2 "<text>" -By "<name>"` appends the answer under
@@ -86,13 +86,13 @@ channel always agree.
   the working tree of `main` is dirty or the spec is already approved.
 - **Tests at:** both commands in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] `spec-approve` on a draft spec: status line and Decided bullet as
+  - [x] `spec-approve` on a draft spec: status line and Decided bullet as
         described, one commit on `main` on the remote with the given author
-  - [ ] `spec-approve` on a spec with a FAIL in `relay check` refuses and
+  - [x] `spec-approve` on a spec with a FAIL in `relay check` refuses and
         changes nothing
-  - [ ] `answer` adds the text to `QUESTIONS.md` on the branch and to
+  - [x] `answer` adds the text to `QUESTIONS.md` on the branch and to
         `.relay/answers.json`
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 3 - Board server: config, login, roles, security
 
@@ -310,3 +310,4 @@ channel always agree.
 
 <!-- The build agent appends one line per finished task. -->
 - Task 1: `Get-RelayState` (with `Get-SpecDetail`, `ConvertFrom-QuestionLines`) collects everything; `relay state -Json` writes one compressed JSON object to stdout, `relay dashboard` renders from it. Extra fields: `logBranch`, `logDir`, `files` (dashboard.files); `questions` lists all QUESTIONS.md lines with their answers (the board decides what is open); wrapped acceptance items are joined; a damaged file in `.relay/` becomes a note. Fields in `board/STATE.md`.
+- Task 2: `relay answer 004-t2 "text"` (branch: -Branch, else the newest unfinished queue job of the spec, else autopilot.branch) saves the answer and writes it under its question on the branch under the branch lock, or leaves it to the run that holds the lock; `relay spec-approve` sets status and Decided bullet, commits on main as the person, pushes, and undoes the commit when the push fails. Every name (-By or git) is checked in `Get-RelayActor`: one plain line, no quotes or backticks, '<' '>' only as 'Name <mail>'. Values that start with '-' need the colon form (-Decision:-x).

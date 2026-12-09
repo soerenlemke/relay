@@ -24,13 +24,16 @@
 #   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
 #   .\scripts\relay.ps1 stop [-Clear]                      emergency stop: runs stop before the next task
 #   .\scripts\relay.ps1 state [-Json] [-Branch mvp]         the state as JSON for the board (board/STATE.md)
+#   .\scripts\relay.ps1 answer 004-t2 "text" [-By name] [-Branch mvp]   answer an open question
+#   .\scripts\relay.ps1 spec-approve 007 -Decision "text" [-By "Name <mail>"]   approve a draft spec on main
+#   (a value that starts with '-' needs the colon form: -Decision:-x, -Second:-x)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state', 'answer', 'spec-approve')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -58,6 +61,8 @@ param(
     [switch]$Clear,
     # For 'state': print the state as one JSON object (board/STATE.md).
     [switch]$Json,
+    # For 'spec-approve': the decision on the spec's open questions.
+    [string]$Decision = '',
     # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
     [string]$Out = '',
     # Who approves or answers (approve); default: git user.name.
@@ -1554,13 +1559,24 @@ function Get-GateHits([string[]]$files) {
     return $hits
 }
 
-# Who acts: -By, else the git user name, else the login name.
+# Who acts: -By, else the git user name, else the login name. The name lands
+# in specs, QUESTIONS.md, commit authors and native arguments (and comes from
+# web forms via the board), so it must be one plain line: no control
+# characters, quotes or backticks, '<' and '>' only as "Name <mail>".
 function Get-RelayActor([string]$by) {
-    if ($by) { return $by }
-    $name = (Invoke-Quiet 'git' @('-C', $root, 'config', 'user.name')).output
-    if ($name -and $name.Trim()) { return $name.Trim() }
-    if ($env:USERNAME) { return $env:USERNAME }
-    return [string]$env:USER
+    $actor = $by
+    if (-not $actor) {
+        $name = (Invoke-Quiet 'git' @('-C', $root, 'config', 'user.name')).output
+        if ($name -and $name.Trim()) { $actor = $name.Trim() }
+        elseif ($env:USERNAME) { $actor = $env:USERNAME }
+        else { $actor = [string]$env:USER }
+    }
+    if ($actor -match '[\x00-\x1f\x7f"`]') { throw "Not a usable name: it has control characters, quotes or backticks." }
+    $actor = ($actor -replace '\s+', ' ').Trim()
+    if (-not $actor) { throw "No name for -By and no git user.name." }
+    if ($actor.Length -gt 200) { throw "The name is longer than 200 characters." }
+    if ($actor -match '[<>]' -and $actor -notmatch '^[^<>]+ <[^<>\s]+@[^<>\s]+>$') { throw "Use '<' and '>' only as in 'Name <mail@example.com>'." }
+    return $actor
 }
 
 # relay approve 004-t2: records the approval of a waiting gate.
@@ -1770,13 +1786,14 @@ function Get-AnswerPrompt([string]$spec, [string]$worktree) {
 
 # Writes answers not yet in QUESTIONS.md under their question line on the
 # integration branch and commits them.
-function Write-RelayAnswers([string]$intDir) {
+function Write-RelayAnswers([string]$intDir, [string]$specFilter = '') {
     $answers = Read-RelayMap 'answers.json'
     $folder = Join-Path $intDir $autopilot.logDir
     $file = Join-Path $folder 'QUESTIONS.md'
     $enc = New-Object System.Text.UTF8Encoding $false
     $changed = $false
     foreach ($key in @($answers.Keys)) {
+        if ($specFilter -and $key -notlike "$specFilter-t*") { continue }
         foreach ($a in @($answers[$key])) {
             if ($a.recorded) { continue }
             $lines = New-Object System.Collections.Generic.List[string]
@@ -1784,7 +1801,10 @@ function Write-RelayAnswers([string]$intDir) {
             else { $lines.Add('# Autopilot questions'); $lines.Add('') }
             $answerLine = "  - answer from $($a.by) ($(Format-RelayTime $a.time)): $($a.text)"
             $at = -1
+            # Under the question it answers: the last open question of the
+            # task, else the last line of the task.
             for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("- ${key}:")) { $at = $i } }
+            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("- ${key}: open question")) { $at = $i } }
             if ($at -ge 0) {
                 $at++
                 while ($at -lt $lines.Count -and $lines[$at].StartsWith('  ')) { $at++ }
@@ -2199,6 +2219,127 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
         }
         Remove-Item -Force $lockPath -ErrorAction SilentlyContinue
     }
+}
+
+# ---------------------------------------------------------------------------
+# Commands for people and the board: answer, spec-approve (spec 005)
+# ---------------------------------------------------------------------------
+
+# The integration branch a spec is built on: -Branch, else the newest queue
+# job with that spec that is not done, else autopilot.branch.
+function Get-SpecBranch([string]$spec, [string]$branchArg) {
+    if ($branchArg) { return $branchArg }
+    $jobs = @(Read-RelayQueue | Where-Object { @($_.specs) -contains $spec -and $_.state -ne 'done' })
+    if ($jobs.Count -gt 0) { return [string]$jobs[-1].branch }
+    return [string]$autopilot.branch
+}
+
+# relay answer 004-t2 "text": saved for the next build of the spec, and written
+# under its question in QUESTIONS.md on the integration branch right away
+# unless a run holds that branch (then the run writes it before its next task).
+function Invoke-RelayAnswer([string]$key, [string]$text, [string]$by, [string]$branchArg) {
+    if ($key -notmatch '^(\d{3,})-t\d+$') { throw "Name the task as <spec>-t<task>, e.g.: relay answer 004-t2 `"text`"" }
+    $spec = $Matches[1]
+    $by = Get-RelayActor $by
+    $branch = Get-SpecBranch $spec $branchArg
+    Assert-BranchName $branch
+    Add-RelayAnswer $key $text $by
+    $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
+    if (Test-AutopilotLockActive $held) { Write-Host "A run holds $branch; it writes the answer into QUESTIONS.md before its next task."; return }
+    Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin') | Out-Null
+    if ((Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', "refs/remotes/origin/$branch")).code -ne 0) {
+        Write-Host "Branch $branch is not on origin yet; the first run on it writes the answer into QUESTIONS.md."
+        return
+    }
+    # The lock keeps a run from starting while the answer is committed.
+    try { $lockPath = Enter-AutopilotLock $branch $false }
+    catch { Write-Host "A run just took $branch; it writes the answer into QUESTIONS.md before its next task."; return }
+    try {
+        $dir = Join-Path $parent ("$repoName-" + ($branch -replace '[\\/]', '-'))
+        if (-not (Test-Path $dir)) {
+            $hasLocal = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/heads/$branch")).code -eq 0
+            if ($hasLocal) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', $dir, $branch) | Out-Null }
+            else { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', '-b', $branch, $dir, "origin/$branch") | Out-Null }
+        }
+        Invoke-GitChecked @('-C', $dir, 'merge', '-q', '--ff-only', "origin/$branch") | Out-Null
+        $script:pendingPush = $false
+        Write-RelayAnswers $dir $spec
+        if ($script:pendingPush -and $autopilot.push -ne 'end') { Push-Integration $dir $branch }
+        Write-Host "Answer for $key written to $($autopilot.logDir)/QUESTIONS.md on $branch."
+    } finally { Remove-Item -Force $lockPath -ErrorAction SilentlyContinue }
+}
+
+# "Name <mail>" -> name and mail; a bare mail address -> both the address;
+# anything else -> the name with the configured git email.
+function Get-PersonIdentity([string]$by) {
+    $actor = Get-RelayActor $by
+    if ($actor -match '^\s*(.+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$') { return @{ name = $Matches[1]; email = $Matches[2] } }
+    if ($actor -match '^[^<>\s]+@[^<>\s]+$') { return @{ name = $actor; email = $actor } }
+    $email = ((Invoke-Quiet 'git' @('-C', $root, 'config', 'user.email')).output).Trim()
+    if (-not $email) { throw "No mail address for '$actor': give -By as 'Name <mail>' or set git user.email." }
+    return @{ name = $actor; email = $email }
+}
+
+# relay spec-approve 007 -Decision "...": approves a draft spec on main with
+# the person as author. Refuses a dirty main folder, an approved spec and a
+# spec with a FAIL in relay check; then nothing changes.
+function Invoke-RelaySpecApprove([string]$spec, [string]$decision, [string]$by) {
+    if ($spec -notmatch '^\d{3,}$') { throw "Name the spec by its number, e.g.: relay spec-approve 007 -Decision `"...`"" }
+    $decision = ($decision -replace '\s+', ' ').Trim()
+    if (-not $decision) { throw "Give the decision with -Decision, e.g. `"All open questions with their recommendation`"." }
+    if ($decision.Length -gt 2000) { throw "The decision is longer than 2000 characters." }
+    $person = Get-PersonIdentity $by
+    $dirty = (Invoke-Quiet 'git' @('-C', $root, 'status', '--porcelain', '--untracked-files=no')).output
+    if ($dirty.Trim()) { throw "The main folder has uncommitted changes; spec-approve changes nothing. Commit or stash them first:`n$dirty" }
+    Update-Main
+    $file = Get-SpecFile $spec
+    $text = [System.IO.File]::ReadAllText($file.FullName) -replace "`r`n", "`n"
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $text.TrimEnd("`n").Split("`n")) { $lines.Add($l) }
+    $statusAt = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\*\*Status:\*\*') { $statusAt = $i; break } }
+    if ($statusAt -ge 0 -and $lines[$statusAt] -match '(approved|in progress)') { throw "Spec $($file.Name) is already approved: $($lines[$statusAt])" }
+    if (-not (Invoke-RelayCheck $spec $true)) { throw "Spec $spec has a FAIL in relay check (see above); spec-approve changes nothing." }
+    if ($statusAt -lt 0) { throw "Spec $($file.Name) has no **Status:** line." }
+
+    $date = Get-Date -Format 'yyyy-MM-dd'
+    $lines[$statusAt] = "**Status:** approved ($date, $($person.name): $decision)"
+    $bullet = "- **Decided ($date, $($person.name)):** $decision"
+    $openAt = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^## Open questions') { $openAt = $i; break } }
+    if ($openAt -ge 0) {
+        $at = $openAt + 1
+        while ($at -lt $lines.Count -and -not $lines[$at].Trim()) { $at++ }
+        if ($at -ge $lines.Count -or $lines[$at] -match '^## ') { $lines.Insert($openAt + 1, ''); $lines.Insert($openAt + 2, $bullet) }
+        else { $lines.Insert($at, $bullet) }
+    } else {
+        # No section yet: put it before the implementation notes, or at the end.
+        $notesAt = $lines.Count
+        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^## Implementation notes') { $notesAt = $i; break } }
+        $lines.Insert($notesAt, '')
+        $lines.Insert($notesAt, $bullet)
+        $lines.Insert($notesAt, '')
+        $lines.Insert($notesAt, '## Open questions')
+    }
+    [System.IO.File]::WriteAllText($file.FullName, (($lines -join "`n").TrimEnd("`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+    $oldName = $env:GIT_AUTHOR_NAME; $oldEmail = $env:GIT_AUTHOR_EMAIL
+    $env:GIT_AUTHOR_NAME = $person.name; $env:GIT_AUTHOR_EMAIL = $person.email
+    try {
+        Invoke-GitChecked @('-C', $root, 'add', '--', "docs/specs/$($file.Name)") | Out-Null
+        Invoke-GitChecked @('-C', $root, 'commit', '-q', '-m', "spec: $spec approved ($($person.name))", '--', "docs/specs/$($file.Name)") | Out-Null
+    } catch {
+        # Changes nothing: unstage and restore the spec.
+        Invoke-Quiet 'git' @('-C', $root, 'reset', '-q', '--', "docs/specs/$($file.Name)") | Out-Null
+        Invoke-Quiet 'git' @('-C', $root, 'checkout', '--', "docs/specs/$($file.Name)") | Out-Null
+        throw
+    } finally { $env:GIT_AUTHOR_NAME = $oldName; $env:GIT_AUTHOR_EMAIL = $oldEmail }
+    $push = Invoke-Quiet 'git' @('-C', $root, 'push', '-q', 'origin', $mainBranch)
+    if ($push.code -ne 0) {
+        # Undo the local commit, so main matches origin and a retry works.
+        Invoke-Quiet 'git' @('-C', $root, 'reset', '-q', '--keep', 'HEAD~1') | Out-Null
+        throw "The push of the approval of spec $spec failed, nothing changed: $($push.output)"
+    }
+    Write-Host "Spec $spec approved by $($person.name) and pushed to $mainBranch."
 }
 
 # ---------------------------------------------------------------------------
@@ -2806,6 +2947,8 @@ switch ($Command) {
     'approve'  { Invoke-RelayApprove $Target $By }
     'stop'     { Invoke-RelayStop ([bool]$Clear) $By }
     'state'    { Invoke-RelayState $Branch ([bool]$Json) }
+    'answer'   { Invoke-RelayAnswer $Target $Second $By $Branch }
+    'spec-approve' { Invoke-RelaySpecApprove $Target $Decision $By }
     'queue'    {
         $code = Invoke-RelayQueue $Target $Second $Branch
         if ($code) { exit $code }
