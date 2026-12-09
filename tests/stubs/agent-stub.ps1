@@ -54,8 +54,15 @@ if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
 # RELAY_STUB_CHANGES_SPEC=007 asks for changes only when the prompt names that spec.
 if ($oneShot -and $role -eq 'review' -and $prompt -match 'Verdict: ship') {
     $changesHere = $env:RELAY_STUB_CHANGES_SPEC -and $prompt -match ('specs/' + $env:RELAY_STUB_CHANGES_SPEC + '-')
-    if ($env:RELAY_STUB_VERDICT -eq 'changes' -or $changesHere) { Write-Output "Findings.`nVerdict: changes`n`n## Feedback for the build agent`n`nFix the stub." }
-    elseif ($env:RELAY_STUB_VERDICT -ne 'none') { Write-Output "Looks good.`nVerdict: ship" }
+    $answer = ''
+    if ($env:RELAY_STUB_VERDICT -eq 'changes' -or $changesHere) { $answer = "Findings.`nVerdict: changes`n`n## Feedback for the build agent`n`nFix the stub." }
+    elseif ($env:RELAY_STUB_VERDICT -ne 'none') { $answer = "Looks good.`nVerdict: ship" }
+    # Claude Code with --output-format json: one object with result, cost and usage.
+    $fmt = [array]::IndexOf($cliArgs, '--output-format')
+    if ($Tool -eq 'claude' -and $fmt -ge 0 -and $cliArgs[$fmt + 1] -eq 'json') {
+        $obj = [pscustomobject]@{ type = 'result'; result = $answer; total_cost_usd = 0.01; usage = [pscustomobject]@{ input_tokens = 100; output_tokens = 20; cache_read_input_tokens = 5 } }
+        Write-Output (ConvertTo-Json -InputObject $obj -Compress)
+    } elseif ($answer) { Write-Output $answer }
     exit 0
 }
 
@@ -109,4 +116,9 @@ if ($role -eq 'build' -and -not $resume -and $prompt -match 'Implement task (\d+
     $text = $text.Replace("### [ ] Task $task ", "### [x] Task $task ")
     [System.IO.File]::WriteAllText($specPath, $text, $utf8)
     [System.IO.File]::WriteAllText((Join-Path (Get-Location) "task$task.txt"), "done`n", $utf8)
+    # Keep the answers file the build got, for the question channel checks.
+    $answersFile = Join-Path (Get-Location) '.relay/answers.md'
+    if (Test-Path $answersFile) { Copy-Item $answersFile ($env:RELAY_STUB_LOG + '.answers') -Force }
+    # RELAY_STUB_MOVE=from|to: the build also renames a file (gates must see both paths).
+    if ($env:RELAY_STUB_MOVE -match '^(.+)\|(.+)$') { & git mv $Matches[1] $Matches[2] 2>&1 | Out-Null }
 }

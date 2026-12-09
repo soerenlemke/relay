@@ -19,18 +19,30 @@
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
 #   .\scripts\relay.ps1 check 001                          check a spec before building
 #   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
+#   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
+#   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
+#   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
+#   .\scripts\relay.ps1 stop [-Clear]                      emergency stop: runs stop before the next task
+#   .\scripts\relay.ps1 state [-Json] [-Branch mvp]         the state as JSON for the board (board/STATE.md)
+#   .\scripts\relay.ps1 answer 004-t2 "text" [-By name] [-Branch mvp]   answer an open question
+#   .\scripts\relay.ps1 spec-approve 007 -Decision "text" [-By "Name <mail>"]   approve a draft spec on main
+#   (a value that starts with '-' needs the colon form: -Decision:-x, -Second:-x)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state', 'answer', 'spec-approve')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
     [Parameter(Position = 1)]
     [string]$Target = '',
+
+    # Second word of commands with a sub-command, e.g. 'queue add 004,007'.
+    [Parameter(Position = 2)]
+    [string]$Second = '',
 
     [int]$Task = 0,
     [switch]$Continue,
@@ -44,7 +56,17 @@ param(
     [string]$Branch = '',
     [switch]$DryRun,
     # For 'autopilot': wait for another run on the same branch instead of stopping.
-    [switch]$Wait
+    [switch]$Wait,
+    # For 'stop': remove the stop switch again.
+    [switch]$Clear,
+    # For 'state': print the state as one JSON object (board/STATE.md).
+    [switch]$Json,
+    # For 'spec-approve': the decision on the spec's open questions.
+    [string]$Decision = '',
+    # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
+    [string]$Out = '',
+    # Who approves or answers (approve); default: git user.name.
+    [string]$By = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -99,8 +121,48 @@ if ($config.spec) {
         if ($null -ne $config.spec.$key -and ($key -eq 'requiredSections' -or $values.Count -gt 0)) { $specRules[$key] = $values }
     }
 }
+# Dashboard (docs/AUTOPILOT.md#dashboard): branch, extra files, lines, refresh.
+$dashboard = @{ branch = ''; files = @(); lines = 15; refreshSeconds = 0 }
+if ($config.dashboard) {
+    foreach ($key in @('branch', 'lines', 'refreshSeconds')) {
+        if ($config.dashboard.$key) { $dashboard[$key] = $config.dashboard.$key }
+    }
+    if ($config.dashboard.files) { $dashboard.files = @($config.dashboard.files | Where-Object { $_ }) }
+}
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
+# Exit code of an autopilot run that ends early on purpose: 3 = waiting at a
+# gate, 4 = budget or stop switch. 0 or 1 otherwise (1 comes from a throw).
+$script:runExit = 0
+# Gates: a task whose diff touches one of these paths waits for a person
+# before it is committed. [{ "name": "deps", "paths": ["package.json"] }]
+$gates = @()
+if ($config.gates) { $gates = @($config.gates | Where-Object { $_ -and $_.name -and $_.paths }) }
+# Question channel (server mode): a command that gets every message on stdin,
+# the hours an open spec question waits for an answer, and who may answer in
+# the job's GitHub issue (default: the repository owner).
+$notify = @{ command = ''; answerHours = 12; maintainers = @() }
+if ($config.notify) {
+    if ($config.notify.command) { $notify.command = [string]$config.notify.command }
+    if ($null -ne $config.notify.answerHours -and "$($config.notify.answerHours)" -ne '') { $notify.answerHours = [double]$config.notify.answerHours }
+    if ($config.notify.maintainers) { $notify.maintainers = @($config.notify.maintainers | Where-Object { $_ }) }
+}
+# Budget per autopilot run, checked before each task; 0 means no limit.
+# maxCostUsd counts only what the agent reports (Claude Code JSON output).
+$budget = @{ maxTasks = 0; maxMinutes = 0; maxPushes = 0; maxCostUsd = 0 }
+if ($config.budget) {
+    foreach ($key in @('maxTasks', 'maxMinutes', 'maxPushes', 'maxCostUsd')) {
+        if ($null -ne $config.budget.$key -and "$($config.budget.$key)" -ne '') { $budget[$key] = [double]$config.budget.$key }
+    }
+}
+# Counters of the current run for the budget; runStopKind says what ended a
+# run with exit code 4: 'switch' (the job waits) or 'budget' (job stopped).
+$script:runStopKind = ''
+$script:runTasks = 0; $script:runPushes = 0; $script:runCost = 0.0; $script:runStarted = Get-Date
+# The queue job being run (its issue is the question channel), or $null.
+$script:currentJob = $null
+# Set when a run ends early to wait for answers (exit code 0, job keeps waiting).
+$script:runHold = ''
 
 # Skills are optional; configs without a "skills" section count as off.
 $skillsOn = [bool]($config.skills -and $config.skills.enabled)
@@ -400,7 +462,7 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($agentName) { $cliArgs = @('--agent', $agentName) + $cliArgs }
         # The review agent only reads and runs checks; everything else may edit files.
         if (-not ($agentName -and $role -eq 'review')) { $cliArgs += @('--permission-mode', 'acceptEdits') }
-        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns) }
+        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns, '--output-format', 'json') }
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         $exe = 'claude'
     }
@@ -416,6 +478,8 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($result) { $code = $result.code }
         Stop-AgentLog $agentLog $code
     }
+    # Unattended Claude Code answers as JSON (run record: cost and tokens).
+    if ($result -and $exe -eq 'claude' -and $script:unattended) { $result.output = Read-ClaudeJson ([string]$result.output) }
     return $result
 }
 
@@ -778,6 +842,11 @@ function Invoke-RelayStatus {
             Write-Host "Autopilot running on $($lock.branch) since $($lock.started) (pid $($lock.pid))."
         }
     }
+    $stop = Get-RelayStop
+    if ($stop) {
+        Write-Host ""
+        Write-Host "Stop switch set by $($stop.by) ($(Format-RelayTime $stop.time)): runs stop before the next task. Clear it with: relay stop -Clear"
+    }
 }
 
 # Checks what relay needs (FAIL) and what is optional (WARN). Returns $true
@@ -953,6 +1022,34 @@ function Invoke-RelayLog([int]$last) {
 # Checks a spec before tasks are built: the format the scripts rely on, the
 # fields every task needs, and warnings for things that made runs harder
 # (large tasks, open questions). Returns $false when something must be fixed.
+# Open questions of a spec: top-level bullets under "## Open questions", each
+# with its continuation lines. decided: a decided marker starts the bullet, or
+# the first bullet decides all ("Decided: all with their recommendation").
+# recommendation: the text after the recommendation marker, '' without one.
+# Bullets with a <placeholder> are template text and skipped.
+function Get-SpecQuestions([string[]]$lines) {
+    $questions = New-Object System.Collections.Generic.List[object]
+    $inOpen = $false; $lineNo = 0; $q = $null
+    foreach ($line in $lines) {
+        $lineNo++
+        if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); $q = $null; continue }
+        if (-not $inOpen) { continue }
+        if ($line -match '^- \S') {
+            $q = [pscustomobject][ordered]@{ line = $lineNo; text = $line; decided = $false; recommendation = '' }
+            if ($line -notmatch '<.*>') { $questions.Add($q) }
+        } elseif ($q -and $line.Trim()) { $q.text += ' ' + $line.Trim() }
+    }
+    $decidedRe = '^-\s*\**\s*(' + ((@($specRules.decidedMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
+    $recommendRe = '(' + ((@($specRules.recommendationMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
+    $allDecided = $questions.Count -gt 0 -and $questions[0].text -match "(?i)$decidedRe" -and $questions[0].text -match "(?i)$recommendRe"
+    foreach ($item in $questions) {
+        $item.decided = $allDecided -or ($item.text -match "(?i)$decidedRe")
+        if ($item.text -match "(?i)$recommendRe\W*\s*(.*)$") { $item.recommendation = $Matches[2].Trim() }
+        if (-not $item.recommendation -and $item.text -match "(?i)$recommendRe") { $item.recommendation = '(see text)' }
+    }
+    return [pscustomobject]@{ allDecided = $allDecided; questions = $questions.ToArray() }
+}
+
 function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
     $file = Get-SpecFile $spec
     $lines = @(Get-Content $file.FullName -Encoding UTF8)
@@ -1041,27 +1138,12 @@ function Invoke-RelayCheck([string]$spec, [bool]$quiet = $false) {
         if (-not ($lines | Where-Object { $_ -match $pattern })) { Note 'FAIL' "missing section ## $section (spec.requiredSections)" }
     }
 
-    # Open questions: top-level bullets, each with its continuation lines.
-    $questions = New-Object System.Collections.Generic.List[object]
-    $inOpen = $false; $lineNo = 0; $q = $null
-    foreach ($line in $lines) {
-        $lineNo++
-        if ($line -match '^## ') { $inOpen = ($line -match '^## Open questions'); $q = $null; continue }
-        if (-not $inOpen) { continue }
-        if ($line -match '^- \S') {
-            $q = [pscustomobject]@{ line = $lineNo; text = $line }
-            if ($line -notmatch '<.*>') { $questions.Add($q) }
-        } elseif ($q -and $line.Trim()) { $q.text += ' ' + $line.Trim() }
-    }
-    $decidedRe = '^-\s*\**\s*(' + ((@($specRules.decidedMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
-    $recommendRe = '(' + ((@($specRules.recommendationMarkers) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|') + ')'
-    $allDecided = $questions.Count -gt 0 -and $questions[0].text -match "(?i)$decidedRe" -and $questions[0].text -match "(?i)$recommendRe"
-    $undecided = @()
-    if (-not $allDecided) { $undecided = @($questions | Where-Object { $_.text -notmatch "(?i)$decidedRe" }) }
+    $parsed = Get-SpecQuestions $lines
+    $undecided = @($parsed.questions | Where-Object { -not $_.decided })
     $byRecommendation = @()
     if ($approved) {
-        $byRecommendation = @($undecided | Where-Object { $_.text -match "(?i)$recommendRe" })
-        $undecided = @($undecided | Where-Object { $_.text -notmatch "(?i)$recommendRe" })
+        $byRecommendation = @($undecided | Where-Object { $_.recommendation })
+        $undecided = @($undecided | Where-Object { -not $_.recommendation })
     }
     if ($byRecommendation.Count -gt 0) {
         Note 'info' ("$($byRecommendation.Count) open question(s) decided by their recommendation when built: line " + ((@($byRecommendation | Select-Object -First 3) | ForEach-Object { $_.line }) -join ', line '))
@@ -1217,6 +1299,57 @@ function Push-Integration([string]$intDir, [string]$branch) {
     if (-not $script:pendingPush) { return }
     Invoke-GitChecked @('-C', $intDir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
     $script:pendingPush = $false
+    $script:runPushes++
+}
+
+# The stop switch (.relay/STOP) as an object, $null when it is not set.
+function Get-RelayStop {
+    $path = Join-Path $root '.relay/STOP'
+    if (-not (Test-Path $path)) { return $null }
+    try { return (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { return [pscustomobject]@{ by = 'unknown'; time = ''; via = '' } }
+}
+
+# relay stop [-Clear] [-By name]
+function Invoke-RelayStop([bool]$clear, [string]$by) {
+    $path = Join-Path $root '.relay/STOP'
+    if ($clear) {
+        if (Test-Path $path) { Remove-Item -Force $path; Write-Host "Stop switch cleared; runs and the queue go on." }
+        else { Write-Host "The stop switch is not set." }
+        return
+    }
+    Set-RelayStop $by 'command line'
+}
+
+# Why the run must stop before the next task: the stop switch or a budget.
+# Returns '' when it may go on.
+function Get-RunLimitReason {
+    $stop = Get-RelayStop
+    if ($stop) { return "stop switch set by $($stop.by) ($(Format-RelayTime $stop.time))" }
+    $minutes = ((Get-Date) - $script:runStarted).TotalMinutes
+    if ($budget.maxTasks -gt 0 -and $script:runTasks -ge $budget.maxTasks) { return "budget maxTasks ($($budget.maxTasks)) reached after $($script:runTasks) task(s)" }
+    if ($budget.maxMinutes -gt 0 -and $minutes -ge $budget.maxMinutes) { return "budget maxMinutes ($($budget.maxMinutes)) reached after $([int]$minutes) minute(s)" }
+    if ($budget.maxPushes -gt 0 -and $script:runPushes -ge $budget.maxPushes) { return "budget maxPushes ($($budget.maxPushes)) reached after $($script:runPushes) push(es)" }
+    if ($budget.maxCostUsd -gt 0 -and $script:runCost -ge $budget.maxCostUsd) { return "budget maxCostUsd ($($budget.maxCostUsd)) reached at $([math]::Round($script:runCost, 2)) USD" }
+    return ''
+}
+
+# Ends the run cleanly before the next task: reason in QUESTIONS.md, summary,
+# push (also past maxPushes, so no finished work stays local), exit code 4.
+function Stop-AutopilotRun([string]$intDir, [string]$branch, [string]$reason) {
+    $line = "- run stopped before the next task: $reason"
+    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
+    Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', 'docs(autopilot): run stopped') | Out-Null
+    $script:pendingPush = $true
+    Save-AutopilotSummary $intDir
+    Push-Integration $intDir $branch
+    Update-AutopilotPr $branch $intDir
+    Send-RelayMessage $branch ($line -replace '^- ', '')
+    $script:runExit = 4
+    $script:runStopKind = 'budget'
+    if ($reason -like 'stop switch*') { $script:runStopKind = 'switch' }
+    throw "Autopilot stopped: $reason. Pushed $branch."
 }
 
 # One lock file per integration branch in .relay/, so a second autopilot run
@@ -1270,27 +1403,517 @@ function Enter-AutopilotLock([string]$branch, [bool]$wait) {
     }
 }
 
+# One JSON line per task in <logDir>/runs.jsonl on the integration branch:
+# time, builds, rounds, models, gates, result, and cost and tokens where the
+# agent reports them (Claude Code JSON output); others leave them null.
+function Add-RunRecord([string]$dir, [string]$result, [string]$reason = '') {
+    $rec = $script:taskRec
+    if (-not $rec) { return }
+    $end = Get-Date
+    $buildModel = [string]$rec.buildModel
+    if (-not $buildModel) { $buildModel = [string]$config.roles.build.model }
+    $record = [pscustomobject][ordered]@{
+        run = $script:runId; branch = $script:runBranch; spec = $rec.spec; task = $rec.task
+        start = $rec.start.ToString('o'); end = $end.ToString('o'); minutes = [math]::Round(($end - $rec.start).TotalMinutes, 1)
+        builds = $rec.builds; rounds = $rec.rounds
+        models = [pscustomobject][ordered]@{ build = "$($config.roles.build.provider)/$buildModel"; review = "$($config.roles.review.provider)/$($config.roles.review.model)" }
+        gates = @($rec.gates); result = $result; reason = $reason
+        costUsd = $rec.costUsd; inputTokens = $rec.inputTokens; outputTokens = $rec.outputTokens
+    }
+    $folder = Join-Path $dir $autopilot.logDir
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $line = (ConvertTo-Json -InputObject $record -Compress -Depth 5) + "`n"
+    [System.IO.File]::AppendAllText((Join-Path $folder 'runs.jsonl'), $line, (New-Object System.Text.UTF8Encoding $false))
+    # One line per call: a stale record must never be written twice.
+    $script:taskRec = $null
+}
+
+# Claude Code with --output-format json prints one JSON object: the answer in
+# "result", the cost in "total_cost_usd" and token counts in "usage". Returns
+# the answer text and adds cost and tokens to the task and the run; returns
+# the output unchanged when it is not such an object.
+function Read-ClaudeJson([string]$output) {
+    $candidates = @($output) + @(@($output -split "`n") | Where-Object { $_.TrimStart().StartsWith('{') } | Select-Object -Last 1)
+    foreach ($text in $candidates) {
+        if (-not $text -or -not $text.Trim().StartsWith('{')) { continue }
+        try { $obj = $text | ConvertFrom-Json } catch { continue }
+        if ($null -eq $obj.result -and $null -eq $obj.total_cost_usd) { continue }
+        if ($script:taskRec) {
+            if ($null -ne $obj.total_cost_usd) {
+                $script:taskRec.costUsd = [double]$script:taskRec.costUsd + [double]$obj.total_cost_usd
+                $script:runCost += [double]$obj.total_cost_usd
+            }
+            if ($obj.usage) {
+                $in = [long]$obj.usage.input_tokens + [long]$obj.usage.cache_creation_input_tokens + [long]$obj.usage.cache_read_input_tokens
+                $script:taskRec.inputTokens = [long]$script:taskRec.inputTokens + $in
+                $script:taskRec.outputTokens = [long]$script:taskRec.outputTokens + [long]$obj.usage.output_tokens
+            }
+        }
+        # An error object (e.g. max turns) has no result; keep why for review.md.
+        if ($obj.is_error -or $null -eq $obj.result) { return "claude error: $($obj.subtype) $($obj.result)".Trim() }
+        return [string]$obj.result
+    }
+    return $output
+}
+
 # Records why a task stopped, commits that note on the integration branch
 # alone and throws, so the run ends with exit code 1.
-function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason) {
-    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree"
+# $line replaces the default QUESTIONS.md line; $code 3 marks a gate (the run
+# then ends with exit code 3 instead of 1).
+function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason, [string]$line = '', [int]$code = 1) {
+    if (-not $line) { $line = "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree" }
+    Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
+    $result = 'stopped'; if ($code -eq 3) { $result = 'gate' }
+    Add-RunRecord $intDir $result $reason
+    $hint = ''
+    if ($code -eq 3) { $hint = " Approve: comment '/relay approve $spec-t$task' or run relay approve $spec-t$task." }
+    Send-RelayMessage $branch (($line -replace '^- ', '') + $hint)
     Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
-    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec stopped") | Out-Null
+    $what = 'stopped'; if ($code -eq 3) { $what = 'waits at a gate' }
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec $what") | Out-Null
     Save-AutopilotSummary $intDir
     # Whatever the push mode: the tasks finished before the stop reach the remote.
     $script:pendingPush = $true
     Push-Integration $intDir $branch
     Update-AutopilotPr $branch $intDir
+    $script:runExit = $code
+    if ($code -eq 3) { throw "Autopilot waits at a gate at task $task of spec ${spec}: $reason. Approve it with: relay approve $spec-t$task" }
     throw "Autopilot stopped at task $task of spec ${spec}: $reason. See $($autopilot.logDir)/QUESTIONS.md on $branch."
+}
+
+# ---------------------------------------------------------------------------
+# Gates: risky changes wait for a person (docs/AUTOPILOT.md#server-mode)
+# ---------------------------------------------------------------------------
+
+# Small JSON maps in .relay/ (key -> object), read as a hashtable.
+function Read-RelayMap([string]$name) {
+    $map = [ordered]@{}
+    $path = Join-Path (Join-Path $root '.relay') $name
+    if (-not (Test-Path $path)) { return $map }
+    $text = [System.IO.File]::ReadAllText($path)
+    if (-not $text.Trim()) { return $map }
+    foreach ($prop in ($text | ConvertFrom-Json).PSObject.Properties) { $map[$prop.Name] = $prop.Value }
+    return $map
+}
+
+function Save-RelayMap([string]$name, $map) {
+    $dir = Join-Path $root '.relay'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $obj = New-Object PSObject
+    foreach ($key in $map.Keys) { $obj | Add-Member -NotePropertyName $key -NotePropertyValue $map[$key] }
+    $path = Join-Path $dir $name
+    [System.IO.File]::WriteAllText("$path.tmp", (ConvertTo-Json -InputObject $obj -Depth 6) + "`n", (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force "$path.tmp" $path
+}
+
+# Glob as in .gitignore: '*' and '?' stay inside one folder, '**' crosses
+# folders; a pattern without '/' matches the file name in any folder.
+function ConvertTo-GlobRegex([string]$pattern) {
+    $p = $pattern.Replace('\', '/').TrimStart('/')
+    # 'migrations/' means everything in such a folder.
+    if ($p.EndsWith('/')) { $p += '**' }
+    $anchored = $p.Contains('/')
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $p.Length) {
+        $c = $p[$i]
+        if ($c -eq '*' -and $i + 1 -lt $p.Length -and $p[$i + 1] -eq '*') {
+            if ($i + 2 -lt $p.Length -and $p[$i + 2] -eq '/') { [void]$sb.Append('(?:.*/)?'); $i += 3 }
+            else { [void]$sb.Append('.*'); $i += 2 }
+            continue
+        }
+        if ($c -eq '*') { [void]$sb.Append('[^/]*') }
+        elseif ($c -eq '?') { [void]$sb.Append('[^/]') }
+        else { [void]$sb.Append([regex]::Escape([string]$c)) }
+        $i++
+    }
+    if ($anchored) { return '^' + $sb.ToString() + '$' }
+    return '^(?:.*/)?' + $sb.ToString() + '$'
+}
+
+# Files a task changed in its worktree: commits since the integration branch
+# plus everything not committed yet (new files included).
+function Get-TaskChangedFiles([string]$worktree, [string]$base) {
+    # --no-renames and both sides of a rename: moving a gated file out of a
+    # gated folder must still count. A failing git stops the task (fail closed).
+    $diff = Invoke-Quiet 'git' @('-C', $worktree, 'diff', '--name-only', '--no-renames', "$base...HEAD")
+    $status = Invoke-Quiet 'git' @('-C', $worktree, 'status', '--porcelain', '--untracked-files=all')
+    if ($diff.code -ne 0 -or $status.code -ne 0) { throw "Could not list the changed files of $worktree for the gates: $($diff.output) $($status.output)" }
+    $files = @($diff.output -split "`n") + @(@($status.output -split "`n") | Where-Object { $_.Length -gt 3 } | ForEach-Object {
+        $path = $_.Substring(3)
+        if ($path -match '^(.+) -> (.+)$') { $Matches[1]; $Matches[2] } else { $path }
+    })
+    # Invoke-Quiet mixes stderr in; git warnings are no paths.
+    return @($files | Where-Object { $_ -and $_.Trim() -and $_ -notmatch '^(warning|hint):' } | ForEach-Object { ($_.Trim() -replace '^"|"$', '').Replace('\', '/') } |
+             Where-Object { $_ -notlike '.relay/*' } | Select-Object -Unique)
+}
+
+# Returns one entry { name, files } per gate that matches a changed file.
+function Get-GateHits([string[]]$files) {
+    $hits = @()
+    foreach ($gate in $gates) {
+        $regexes = @(@($gate.paths) | ForEach-Object { ConvertTo-GlobRegex ([string]$_) })
+        $matched = @($files | Where-Object { $f = $_; @($regexes | Where-Object { $f -match $_ }).Count -gt 0 })
+        if ($matched.Count -gt 0) { $hits += [pscustomobject][ordered]@{ name = [string]$gate.name; files = @($matched) } }
+    }
+    return $hits
+}
+
+# Who acts: -By, else the git user name, else the login name. The name lands
+# in specs, QUESTIONS.md, commit authors and native arguments (and comes from
+# web forms via the board), so it must be one plain line: no control
+# characters, quotes or backticks, '<' and '>' only as "Name <mail>".
+function Get-RelayActor([string]$by) {
+    $actor = $by
+    if (-not $actor) {
+        $name = (Invoke-Quiet 'git' @('-C', $root, 'config', 'user.name')).output
+        if ($name -and $name.Trim()) { $actor = $name.Trim() }
+        elseif ($env:USERNAME) { $actor = $env:USERNAME }
+        else { $actor = [string]$env:USER }
+    }
+    if ($actor -match '[\x00-\x1f\x7f"`]') { throw "Not a usable name: it has control characters, quotes or backticks." }
+    $actor = ($actor -replace '\s+', ' ').Trim()
+    if (-not $actor) { throw "No name for -By and no git user.name." }
+    if ($actor.Length -gt 200) { throw "The name is longer than 200 characters." }
+    if ($actor -match '[<>]' -and $actor -notmatch '^[^<>]+ <[^<>\s]+@[^<>\s]+>$') { throw "Use '<' and '>' only as in 'Name <mail@example.com>'." }
+    return $actor
+}
+
+# relay approve 004-t2: records the approval of a waiting gate.
+function Invoke-RelayApprove([string]$key, [string]$by) {
+    if ($key -notmatch '^\d{3,}-t\d+$') { throw "Name the task as <spec>-t<task>, e.g.: relay approve 004-t2" }
+    $pending = Read-RelayMap 'gates.json'
+    if (-not $pending.Contains($key)) { throw "No gate is waiting for $key. Waiting: $(if ($pending.Count) { @($pending.Keys) -join ', ' } else { 'none' })" }
+    $approvals = Read-RelayMap 'approvals.json'
+    $actor = Get-RelayActor $by
+    # The gate id ties the approval to this gate; a later gate on the same
+    # task needs a new approval.
+    $approvals[$key] = [pscustomobject][ordered]@{ by = $actor; time = (Get-Date).ToString('o'); gate = [string]$pending[$key].id }
+    Save-RelayMap 'approvals.json' $approvals
+    Write-Host "Gate of $key approved by $actor. The next run (autopilot or queue run) commits it without building it again."
+}
+
+# ---------------------------------------------------------------------------
+# Question channel: one GitHub issue per queue job and a notify command
+# ---------------------------------------------------------------------------
+
+# gh with the repository as working folder ({owner}/{repo} placeholders and
+# the default repository come from there).
+function Invoke-Gh([string[]]$arguments) {
+    Push-Location $root
+    try { return Invoke-Quiet 'gh' $arguments } finally { Pop-Location }
+}
+
+# A logged-in GitHub CLI, checked once per process.
+function Test-RelayGh {
+    if ($null -eq $script:ghUsable) {
+        $script:ghUsable = [bool](Get-Command gh -ErrorAction SilentlyContinue) -and (Invoke-Gh @('auth', 'status')).code -eq 0
+    }
+    return $script:ghUsable
+}
+
+# Writes text to a temporary UTF-8 file (for gh --body-file); the caller removes it.
+function New-RelayTempText([string]$text) {
+    $file = Join-Path ([System.IO.Path]::GetTempPath()) "relay-$([guid]::NewGuid().ToString('N')).md"
+    [System.IO.File]::WriteAllText($file, $text, (New-Object System.Text.UTF8Encoding $false))
+    return $file
+}
+
+# Creates the job's issue once ("relay: <branch> <specs>", label relay).
+function Initialize-JobIssue($job) {
+    if ($job.issue -or -not (Test-RelayGh)) { return }
+    $title = "relay: $($job.branch) $(@($job.specs) -join ',')"
+    $body = New-RelayTempText ("relay posts stops, gates and open questions of queue job $($job.id) here.`n`n" +
+        "The repository owner (or notify.maintainers) answers with a comment line:`n`n" +
+        "- ``/relay approve 004-t2`` opens a gate`n- ``/relay answer 004-t2 <text>`` answers a question`n- ``/relay stop`` sets the stop switch`n")
+    try {
+        Invoke-Gh @('label', 'create', 'relay', '--color', '5319e7', '--description', 'relay autopilot jobs', '--force') | Out-Null
+        $r = Invoke-Gh @('issue', 'create', '--title', $title, '--label', 'relay', '--body-file', $body)
+        if ($r.code -ne 0) { $r = Invoke-Gh @('issue', 'create', '--title', $title, '--body-file', $body) }
+    } finally { Remove-Item -Force $body -ErrorAction SilentlyContinue }
+    if ($r.code -eq 0 -and $r.output -match '/issues/(\d+)') {
+        Set-JobField $job 'issue' $Matches[1]
+        Update-QueueJob ([string]$job.id) @{ issue = $Matches[1] }
+        Write-Host "Job $($job.id): questions go to issue #$($Matches[1])."
+    } else {
+        Write-Host "Could not create the issue for job $($job.id): $($r.output)"
+    }
+}
+
+# Pipes the text to notify.command (split on spaces, no shell). relay keeps no
+# credentials: the command or its environment brings them.
+function Invoke-NotifyCommand([string]$text) {
+    if (-not $notify.command.Trim()) { return }
+    $parts = @($notify.command.Trim() -split '\s+')
+    $rest = @(); if ($parts.Count -gt 1) { $rest = $parts[1..($parts.Count - 1)] }
+    $oldEnc = $OutputEncoding; $oldEap = $ErrorActionPreference
+    $OutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $out = $text | & $parts[0] @rest 2>&1 | ForEach-Object { "$_" }
+        if ($LASTEXITCODE -ne 0) { Write-Host "notify.command failed ($LASTEXITCODE): $($out -join ' ')" }
+    } catch { Write-Host "notify.command failed: $_" }
+    finally { $OutputEncoding = $oldEnc; $ErrorActionPreference = $oldEap }
+}
+
+# First line of every comment relay posts. relay usually posts with the
+# owner's token, so its own comments (which may quote git or hook output)
+# must never be read back as /relay commands.
+$relayMarker = '<!-- relay -->'
+
+# One message to the person: a comment on the job's issue and the notify command.
+function Send-RelayMessage([string]$branch, [string]$text) {
+    $message = "relay ${branch}: $text"
+    $job = $script:currentJob
+    if ($job -and $job.issue -and (Test-RelayGh)) {
+        $file = New-RelayTempText ("$relayMarker`n" + $message)
+        try {
+            $r = Invoke-Gh @('issue', 'comment', [string]$job.issue, '--body-file', $file)
+            if ($r.code -ne 0) { Write-Host "Could not comment on issue #$($job.issue): $($r.output)" }
+        } finally { Remove-Item -Force $file -ErrorAction SilentlyContinue }
+    }
+    Invoke-NotifyCommand $message
+}
+
+# Logins whose /relay comments count: notify.maintainers or the repository owner.
+function Get-ChannelMaintainers {
+    if (@($notify.maintainers).Count -gt 0) { return @($notify.maintainers) }
+    if ($null -eq $script:repoOwner) {
+        $r = Invoke-Gh @('repo', 'view', '--json', 'owner', '--jq', '.owner.login')
+        $script:repoOwner = ''
+        if ($r.code -eq 0) { $script:repoOwner = $r.output.Trim() }
+    }
+    if ($script:repoOwner) { return @($script:repoOwner) }
+    return @()
+}
+
+# Reads new comments on the job's issue and acts on /relay lines by a
+# maintainer. Other people's comments are skipped (and remembered as read).
+function Sync-RelayChannel($job) {
+    if (-not $job -or -not $job.issue -or -not (Test-RelayGh)) { return }
+    $allowed = @(Get-ChannelMaintainers)
+    $last = 0
+    if ($job.lastComment) { $last = [long]$job.lastComment }
+    $newest = $last
+    $page = 1
+    while ($true) {
+        $r = Invoke-Gh @('api', "repos/{owner}/{repo}/issues/$($job.issue)/comments?per_page=100&page=$page")
+        if ($r.code -ne 0) { Write-Host "Could not read the comments of issue #$($job.issue): $($r.output)"; break }
+        $comments = @()
+        try { $comments = @($r.output | ConvertFrom-Json) } catch { Write-Host "Unexpected answer from gh api: $($r.output)"; break }
+        # PowerShell 7 unrolls a JSON array into the pipeline, 5.1 keeps it whole.
+        $comments = @($comments | ForEach-Object { $_ })
+        foreach ($c in $comments) {
+            $cid = [long]$c.id
+            if ($cid -le $last) { continue }
+            if ($cid -gt $newest) { $newest = $cid }
+            $login = [string]$c.user.login
+            if (-not (@($allowed) | Where-Object { $_ -ieq $login })) { continue }
+            if (([string]$c.body).TrimStart().StartsWith($relayMarker)) { continue }
+            foreach ($line in @(([string]$c.body) -split "`r?`n")) {
+                Invoke-ChannelCommand $line.Trim() $login $job
+            }
+        }
+        if ($comments.Count -lt 100) { break }
+        $page++
+    }
+    if ($newest -ne $last) {
+        Set-JobField $job 'lastComment' $newest
+        Update-QueueJob ([string]$job.id) @{ lastComment = $newest }
+    }
+}
+
+function Invoke-ChannelCommand([string]$line, [string]$login, $job) {
+    if ($line -notmatch '^/relay\s+(\S+)\s*(.*)$') { return }
+    $verb = $Matches[1].ToLower(); $rest = $Matches[2].Trim()
+    try {
+        switch ($verb) {
+            'approve' { Invoke-RelayApprove $rest $login }
+            'answer' {
+                if ($rest -notmatch '^(\d{3,}-t\d+)\s+(.+)$') { throw "Use: /relay answer 004-t2 <text>" }
+                Add-RelayAnswer $Matches[1] $Matches[2] $login
+            }
+            'stop' { Set-RelayStop $login 'issue comment' }
+            default { throw "Unknown command /relay $verb" }
+        }
+    } catch {
+        Send-RelayMessage ([string]$job.branch) "could not do '/relay $verb $rest' from @${login}: $($_.Exception.Message)"
+    }
+}
+
+# .relay/STOP: the emergency stop. Runs stop before the next task.
+function Set-RelayStop([string]$by, [string]$via = 'command line') {
+    $dir = Join-Path $root '.relay'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = [pscustomobject][ordered]@{ by = (Get-RelayActor $by); time = (Get-Date).ToString('o'); via = $via } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $dir 'STOP'), $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Stop switch set (.relay/STOP). Clear it with: relay stop -Clear"
+}
+
+# Answers for a task, kept in .relay/answers.json until a run writes them into
+# QUESTIONS.md; every build prompt of the spec gets them.
+function Add-RelayAnswer([string]$key, [string]$text, [string]$by) {
+    if ($key -notmatch '^\d{3,}-t\d+$') { throw "Name the task as <spec>-t<task>, e.g. 004-t2" }
+    $text = ($text -replace '\s+', ' ').Trim()
+    if (-not $text) { throw "The answer is empty." }
+    if ($text.Length -gt 2000) { throw "The answer is longer than 2000 characters." }
+    $answers = Read-RelayMap 'answers.json'
+    $list = @()
+    if ($answers.Contains($key)) { $list = @($answers[$key]) }
+    $list += [pscustomobject][ordered]@{ text = $text; by = (Get-RelayActor $by); time = (Get-Date).ToString('o'); recorded = $false }
+    $answers[$key] = @($list)
+    Save-RelayMap 'answers.json' $answers
+    Write-Host "Answer for $key saved; the next build of spec $(($key -split '-')[0]) gets it."
+}
+
+# Writes the answers of a spec to .relay/answers.md in the task worktree and
+# returns the prompt sentence pointing to it ('' without answers). The text
+# goes through a file, never the agent's command line (quotes and shell
+# characters in an answer would break or extend the arguments).
+function Get-AnswerPrompt([string]$spec, [string]$worktree) {
+    $answers = Read-RelayMap 'answers.json'
+    $parts = @()
+    foreach ($key in @($answers.Keys | Where-Object { $_ -like "$spec-t*" })) {
+        foreach ($a in @($answers[$key])) { $parts += "- ${key}: $($a.text) (from $($a.by))" }
+    }
+    if ($parts.Count -eq 0) { return '' }
+    $dir = Join-Path $worktree '.relay'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText((Join-Path $dir 'answers.md'), "# Answers from a person`n`n" + ($parts -join "`n") + "`n", (New-Object System.Text.UTF8Encoding $false))
+    return " A person answered open questions: follow the answers in .relay/answers.md."
+}
+
+# Writes answers not yet in QUESTIONS.md under their question line on the
+# integration branch and commits them.
+function Write-RelayAnswers([string]$intDir, [string]$specFilter = '') {
+    $answers = Read-RelayMap 'answers.json'
+    $folder = Join-Path $intDir $autopilot.logDir
+    $file = Join-Path $folder 'QUESTIONS.md'
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $changed = $false
+    foreach ($key in @($answers.Keys)) {
+        if ($specFilter -and $key -notlike "$specFilter-t*") { continue }
+        foreach ($a in @($answers[$key])) {
+            if ($a.recorded) { continue }
+            $lines = New-Object System.Collections.Generic.List[string]
+            if (Test-Path $file) { foreach ($l in ([System.IO.File]::ReadAllText($file, $enc) -replace "`r`n", "`n").TrimEnd("`n").Split("`n")) { $lines.Add($l) } }
+            else { $lines.Add('# Autopilot questions'); $lines.Add('') }
+            $answerLine = "  - answer from $($a.by) ($(Format-RelayTime $a.time)): $($a.text)"
+            $at = -1
+            # Under the question it answers: the last open question of the
+            # task, else the last line of the task.
+            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("- ${key}:")) { $at = $i } }
+            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("- ${key}: open question")) { $at = $i } }
+            if ($at -ge 0) {
+                $at++
+                while ($at -lt $lines.Count -and $lines[$at].StartsWith('  ')) { $at++ }
+                $lines.Insert($at, $answerLine)
+            } else {
+                $lines.Add("- ${key}: answer from $($a.by) ($(Format-RelayTime $a.time)): $($a.text)")
+            }
+            if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+            [System.IO.File]::WriteAllText($file, ($lines -join "`n") + "`n", $enc)
+            $a.recorded = $true
+            $changed = $true
+        }
+    }
+    if (-not $changed) { return }
+    Save-RelayMap 'answers.json' $answers
+    Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+    Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', 'docs(autopilot): answers') | Out-Null
+    $script:pendingPush = $true
+}
+
+# Before the first task of a spec in a run with a question channel: open
+# questions that the approver did not decide are asked first. The run then
+# waits (ends with exit code 0, the job keeps waiting) until an answer comes
+# or notify.answerHours pass; then the recommendation is built and marked.
+# Returns $true when the run must wait.
+function Test-QuestionHold([string]$spec, [string]$intDir, [string]$branch, [int]$task) {
+    $channel = [bool]$notify.command.Trim() -or [bool]($script:currentJob -and $script:currentJob.issue)
+    if (-not $channel) { return $false }
+    $specPath = Join-Path $intDir "docs/specs/$((Get-SpecFile $spec).Name)"
+    $open = @((Get-SpecQuestions @(Get-Content $specPath -Encoding UTF8)).questions | Where-Object { -not $_.decided })
+    if ($open.Count -eq 0) { return $false }
+    $askedMap = Read-RelayMap 'asked.json'
+    $askKey = "$branch|$spec"
+    $answers = Read-RelayMap 'answers.json'
+    $answered = @($answers.Keys | Where-Object { $_ -like "$spec-t*" }).Count -gt 0
+    if (-not $askedMap.Contains($askKey)) {
+        $texts = @($open | ForEach-Object { ($_.text -replace '^-\s*', '').Trim() })
+        foreach ($t in $texts) { Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: open question: $t" }
+        Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+        Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): open questions of spec $spec") | Out-Null
+        $script:pendingPush = $true
+        $askedMap[$askKey] = [pscustomobject][ordered]@{ time = (Get-Date).ToString('o'); defaulted = $false }
+        Save-RelayMap 'asked.json' $askedMap
+        $hours = $notify.answerHours
+        Send-RelayMessage $branch ("spec $spec has $($texts.Count) open question(s). Answer with '/relay answer $spec-t$task <text>' " +
+            "(or relay answer); without an answer the recommendation is built after $hours h.`n- " + ($texts -join "`n- "))
+        if ($answered -or $hours -le 0) { return (Test-QuestionHold $spec $intDir $branch $task) }
+        $script:runHold = "spec $spec waits for answers to its open questions (up to $hours h)"
+        return $true
+    }
+    if ($answered) { return $false }
+    $asked = $askedMap[$askKey]
+    $askedAt = [datetime]::MinValue
+    if ($asked.time -is [datetime]) { $askedAt = $asked.time } else { [void][datetime]::TryParse([string]$asked.time, [ref]$askedAt) }
+    if (((Get-Date) - $askedAt).TotalHours -lt $notify.answerHours) {
+        $script:runHold = "spec $spec waits for answers to its open questions until $((Format-RelayTime $askedAt.AddHours($notify.answerHours)))"
+        return $true
+    }
+    if (-not $asked.defaulted) {
+        Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: no answer after $($notify.answerHours) h: open questions built with their recommendation"
+        Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+        Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): spec $spec built with recommendations") | Out-Null
+        $script:pendingPush = $true
+        Set-JobField $asked 'defaulted' $true
+        $askedMap[$askKey] = $asked
+        Save-RelayMap 'asked.json' $askedMap
+    }
+    return $false
 }
 
 # Build, checks and review for one task, up to maxRounds feedback rounds,
 # then commit and fast-forward the integration branch.
 function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch) {
     $script:ctxSpec = $spec; $script:ctxTask = $task
+    # The run record of this task (runs.jsonl), filled while it runs.
+    $script:taskRec = @{ spec = $spec; task = $task; start = Get-Date; builds = 0; rounds = 0; buildModel = ''; costUsd = $null; inputTokens = $null; outputTokens = $null; gates = @() }
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $taskBranch = "task/$spec-t$task"
+    # A task that stopped at a gate: wait for the approval, then ship the
+    # kept worktree without building it again. Checked before the worktree
+    # is made, so a deleted worktree is noticed.
+    $key = "$spec-t$task"
+    $pendingGates = Read-RelayMap 'gates.json'
+    $approvals = Read-RelayMap 'approvals.json'
+    $approved = $null
+    $gateInfo = $null
+    if ($pendingGates.Contains($key) -and [string]$pendingGates[$key].branch -eq $branch) { $gateInfo = $pendingGates[$key] }
+    if ($gateInfo -and -not (Test-Path $worktree)) {
+        Write-Warning "The worktree of $key is gone; dropping its gate and approval and building the task again."
+        $pendingGates.Remove($key); Save-RelayMap 'gates.json' $pendingGates
+        if ($approvals.Contains($key)) { $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals }
+        $gateInfo = $null
+    }
+    if ($gateInfo) {
+        # An approval counts only for the gate it was given for (same id).
+        if (-not ($approvals.Contains($key) -and [string]$approvals[$key].gate -eq [string]$gateInfo.id)) {
+            $script:runExit = 3
+            throw "Autopilot waits at a gate at task $task of spec ${spec}: $((@($gateInfo.gates) | ForEach-Object { $_.name }) -join ', '). Approve it with: relay approve $key"
+        }
+        $approved = $approvals[$key]
+        $builds = [int]$gateInfo.builds; $round = [int]$gateInfo.rounds
+        $script:taskRec.builds = $builds; $script:taskRec.rounds = $round
+        $script:taskRec.gates = @(@($gateInfo.gates) | ForEach-Object { [string]$_.name })
+        Write-Host "[$key] gate approved by $($approved.by); shipping the kept worktree"
+        # The gate note was committed on the integration branch after this
+        # worktree was made; take it in first (the work is not committed yet).
+        Invoke-GitChecked @('-C', $worktree, 'merge', '-q', '--ff-only', $branch) | Out-Null
+    }
     if (-not (Test-Path $worktree)) {
         Invoke-GitChecked @('-C', $intDir, 'worktree', 'add', '-q', '-B', $taskBranch, $worktree, $branch) | Out-Null
     }
@@ -1300,13 +1923,15 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     $enc = New-Object System.Text.UTF8Encoding $false
     $model = ''
     if (Get-Command Get-TaskModel -ErrorAction SilentlyContinue) { $model = Get-TaskModel $specFile $task }
+    $script:taskRec.buildModel = $model
     $specRel = "docs/specs/$($specFile.Name)"
-    $round = 0; $missing = 0; $builds = 0
+    $missing = 0
     $needBuild = $true
-    while ($true) {
+    if (-not $approved) { $round = 0; $builds = 0 }
+    while (-not $approved) {
         if ($needBuild) {
-            $builds++
-            $prompt = "Implement task $task of $specRel. This is an unattended run: nobody can answer questions."
+            $builds++; $script:taskRec.builds = $builds
+            $prompt = "Implement task $task of $specRel. This is an unattended run: nobody can answer questions." + (Get-AnswerPrompt $spec $worktree)
             if (Test-Path $feedbackFile) {
                 $prompt += " First apply the feedback in .relay/feedback.md; the earlier work is already in this worktree (see git diff and git status)."
             }
@@ -1318,7 +1943,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
                 if ($round -ge $autopilot.maxRounds) {
                     Stop-AutopilotTask $spec $task $intDir $branch $worktree "'$($checks.command)' still fails after $round feedback round(s)"
                 }
-                $round++
+                $round++; $script:taskRec.rounds = $round
                 [System.IO.File]::WriteAllText($feedbackFile, "The check '$($checks.command)' failed. Fix it. Last lines of its output:`n`n$($checks.tail)`n", $enc)
                 continue
             }
@@ -1341,7 +1966,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         if ($round -ge $autopilot.maxRounds) {
             Stop-AutopilotTask $spec $task $intDir $branch $worktree "the review still asks for changes after $round feedback round(s)"
         }
-        $round++
+        $round++; $script:taskRec.rounds = $round
         $at = $text.IndexOf('Feedback for the build agent')
         $feedback = $text
         if ($at -ge 0) { $feedback = $text.Substring($at) }
@@ -1356,21 +1981,40 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         Stop-AutopilotTask $spec $task $intDir $branch $worktree 'the build agent did not tick the task'
     }
     $message = "feat: $($heading.Matches[0].Groups[2].Value.Trim()) (spec $spec, task $task)"
-    foreach ($item in @(Get-OpenAcceptance $wtSpec $task)) {
-        Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: open acceptance item: $item"
+    if (-not $approved) {
+        $hits = @(Get-GateHits (Get-TaskChangedFiles $worktree $branch))
+        if ($hits.Count -gt 0) {
+            # A new gate never inherits an older approval.
+            if ($approvals.Contains($key)) { $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals }
+            $pendingGates[$key] = [pscustomobject][ordered]@{
+                id = [guid]::NewGuid().ToString('N'); spec = $spec; task = $task; branch = $branch; worktree = $worktree; time = (Get-Date).ToString('o')
+                builds = $builds; rounds = $round; gates = @($hits)
+            }
+            Save-RelayMap 'gates.json' $pendingGates
+            $script:taskRec.gates = @($hits | ForEach-Object { [string]$_.name })
+            $names = @($hits | ForEach-Object { "$($_.name) ($(@($_.files) -join ', '))" }) -join '; '
+            Stop-AutopilotTask $spec $task $intDir $branch $worktree "gate $names" "- ${key}: gate ${names}: waiting for approval" 3
+        }
     }
-    foreach ($file in @(Get-UntouchedFiles $wtSpec $task $worktree)) {
-        Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: listed file not changed: $file"
-    }
+    $newQuestions = @()
+    foreach ($item in @(Get-OpenAcceptance $wtSpec $task)) { $newQuestions += "- $spec-t${task}: open acceptance item: $item" }
+    foreach ($file in @(Get-UntouchedFiles $wtSpec $task $worktree)) { $newQuestions += "- $spec-t${task}: listed file not changed: $file" }
+    foreach ($q in $newQuestions) { Add-AutopilotLine $worktree 'QUESTIONS.md' 'Autopilot questions' $q }
     $note = "- $(Get-Date -Format 'yyyy-MM-dd HH\:mm') - $spec-t$task - checks ok - $builds build(s), $round feedback round(s)"
     if ($model) { $note += ", model $model" }
+    if ($approved) { $note += ", gate $((@($pendingGates[$key].gates) | ForEach-Object { $_.name }) -join ', ') approved by $($approved.by)" }
     Add-AutopilotLine $worktree 'LOG.md' 'Autopilot log' $note
+    Add-RunRecord $worktree 'shipped'
     if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
     Invoke-GitChecked @('-C', $worktree, 'add', '-A') | Out-Null
     Invoke-GitChecked @('-C', $worktree, 'commit', '-q', '-m', $message) | Out-Null
     Invoke-GitChecked @('-C', $worktree, 'rebase', '-q', $branch) | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'merge', '-q', '--ff-only', $taskBranch) | Out-Null
     $script:pendingPush = $true
+    if ($approved) {
+        $pendingGates.Remove($key); Save-RelayMap 'gates.json' $pendingGates
+        $approvals = Read-RelayMap 'approvals.json'; $approvals.Remove($key); Save-RelayMap 'approvals.json' $approvals
+    }
     if ($autopilot.push -eq 'task') {
         # The summary goes into the same push, so a task means one push.
         Save-AutopilotSummary $intDir
@@ -1378,6 +2022,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     }
     Invoke-GitChecked @('-C', $root, 'worktree', 'remove', '--force', $worktree) | Out-Null
     Invoke-GitChecked @('-C', $root, 'branch', '-q', '-D', $taskBranch) | Out-Null
+    if ($newQuestions.Count -gt 0) { Send-RelayMessage $branch ("$spec-t$task shipped; left for you:`n" + ($newQuestions -join "`n")) }
     Write-Host "[$spec-t$task] shipped to $branch"
 }
 
@@ -1490,6 +2135,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     }
     $branch = [string]$autopilot.branch
     if ($branchArg) { $branch = $branchArg }
+    Assert-BranchName $branch
     if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) {
         throw "Autopilot runs never on $mainBranch. Choose another -Branch, e.g. autopilot."
     }
@@ -1518,7 +2164,19 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     }
 
     $script:runSpecs = $specs
+    $script:runExit = 0
+    $script:runHold = ''
+    $script:runTasks = 0; $script:runPushes = 0; $script:runCost = 0.0; $script:runStopKind = ''
+    $script:runId = (Get-Date).ToString('yyyyMMdd-HHmmss'); $script:runBranch = $branch; $script:taskRec = $null
+    # The stop switch set before the start: nothing is checked out or pushed.
+    $stop = Get-RelayStop
+    if ($stop) {
+        $script:runExit = 4; $script:runStopKind = 'switch'
+        throw "Autopilot stopped: stop switch set by $($stop.by) ($(Format-RelayTime $stop.time)). Clear it with: relay stop -Clear"
+    }
     $lockPath = Enter-AutopilotLock $branch $wait
+    # Waiting for the lock (-Wait) does not count toward maxMinutes.
+    $script:runStarted = Get-Date
     try {
         $script:unattended = $true
         $intDir = Initialize-Integration $branch
@@ -1529,19 +2187,30 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
                 if (-not (Test-Path $path)) { throw "$specRel is missing on $branch. Merge $mainBranch into it first." }
                 $next = Select-String -Path $path -Encoding UTF8 -Pattern '^### \[ \] Task (\d+)' | Select-Object -First 1
                 if (-not $next) { Write-Host "Spec ${spec}: all tasks done on $branch."; break }
-                Invoke-AutopilotTask $spec ([int]$next.Matches[0].Groups[1].Value) $intDir $branch
+                $nextTask = [int]$next.Matches[0].Groups[1].Value
+                # Before each task: new /relay comments, open spec questions
+                # (asked first, so answers land under them), answers into QUESTIONS.md.
+                Sync-RelayChannel $script:currentJob
+                $limit = Get-RunLimitReason
+                if ($limit) { Stop-AutopilotRun $intDir $branch $limit }
+                if (Test-QuestionHold $spec $intDir $branch $nextTask) { break }
+                Write-RelayAnswers $intDir
+                $script:runTasks++
+                Invoke-AutopilotTask $spec $nextTask $intDir $branch
             }
+            if ($script:runHold) { break }
             if ($autopilot.push -ne 'end') {
                 Save-AutopilotSummary $intDir
                 Push-Integration $intDir $branch
                 Update-AutopilotPr $branch $intDir
             }
         }
-        if ($autopilot.push -eq 'end') {
+        if ($autopilot.push -eq 'end' -or $script:runHold) {
             Save-AutopilotSummary $intDir
             Push-Integration $intDir $branch
             Update-AutopilotPr $branch $intDir
         }
+        if ($script:runHold) { Write-Host "Autopilot waits: $($script:runHold)."; return }
         Write-Host "Autopilot done. Review the pull request $branch -> $mainBranch before merging."
     } finally {
         # An unexpected error must not keep finished tasks from the remote.
@@ -1550,6 +2219,702 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
         }
         Remove-Item -Force $lockPath -ErrorAction SilentlyContinue
     }
+}
+
+# ---------------------------------------------------------------------------
+# Commands for people and the board: answer, spec-approve (spec 005)
+# ---------------------------------------------------------------------------
+
+# The integration branch a spec is built on: -Branch, else the newest queue
+# job with that spec that is not done, else autopilot.branch.
+function Get-SpecBranch([string]$spec, [string]$branchArg) {
+    if ($branchArg) { return $branchArg }
+    $jobs = @(Read-RelayQueue | Where-Object { @($_.specs) -contains $spec -and $_.state -ne 'done' })
+    if ($jobs.Count -gt 0) { return [string]$jobs[-1].branch }
+    return [string]$autopilot.branch
+}
+
+# relay answer 004-t2 "text": saved for the next build of the spec, and written
+# under its question in QUESTIONS.md on the integration branch right away
+# unless a run holds that branch (then the run writes it before its next task).
+function Invoke-RelayAnswer([string]$key, [string]$text, [string]$by, [string]$branchArg) {
+    if ($key -notmatch '^(\d{3,})-t\d+$') { throw "Name the task as <spec>-t<task>, e.g.: relay answer 004-t2 `"text`"" }
+    $spec = $Matches[1]
+    $by = Get-RelayActor $by
+    $branch = Get-SpecBranch $spec $branchArg
+    Assert-BranchName $branch
+    Add-RelayAnswer $key $text $by
+    $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
+    if (Test-AutopilotLockActive $held) { Write-Host "A run holds $branch; it writes the answer into QUESTIONS.md before its next task."; return }
+    Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin') | Out-Null
+    if ((Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', "refs/remotes/origin/$branch")).code -ne 0) {
+        Write-Host "Branch $branch is not on origin yet; the first run on it writes the answer into QUESTIONS.md."
+        return
+    }
+    # The lock keeps a run from starting while the answer is committed.
+    try { $lockPath = Enter-AutopilotLock $branch $false }
+    catch { Write-Host "A run just took $branch; it writes the answer into QUESTIONS.md before its next task."; return }
+    try {
+        $dir = Join-Path $parent ("$repoName-" + ($branch -replace '[\\/]', '-'))
+        if (-not (Test-Path $dir)) {
+            $hasLocal = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/heads/$branch")).code -eq 0
+            if ($hasLocal) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', $dir, $branch) | Out-Null }
+            else { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', '-b', $branch, $dir, "origin/$branch") | Out-Null }
+        }
+        Invoke-GitChecked @('-C', $dir, 'merge', '-q', '--ff-only', "origin/$branch") | Out-Null
+        $script:pendingPush = $false
+        Write-RelayAnswers $dir $spec
+        if ($script:pendingPush -and $autopilot.push -ne 'end') { Push-Integration $dir $branch }
+        Write-Host "Answer for $key written to $($autopilot.logDir)/QUESTIONS.md on $branch."
+    } finally { Remove-Item -Force $lockPath -ErrorAction SilentlyContinue }
+}
+
+# "Name <mail>" -> name and mail; a bare mail address -> both the address;
+# anything else -> the name with the configured git email.
+function Get-PersonIdentity([string]$by) {
+    $actor = Get-RelayActor $by
+    if ($actor -match '^\s*(.+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$') { return @{ name = $Matches[1]; email = $Matches[2] } }
+    if ($actor -match '^[^<>\s]+@[^<>\s]+$') { return @{ name = $actor; email = $actor } }
+    $email = ((Invoke-Quiet 'git' @('-C', $root, 'config', 'user.email')).output).Trim()
+    if (-not $email) { throw "No mail address for '$actor': give -By as 'Name <mail>' or set git user.email." }
+    return @{ name = $actor; email = $email }
+}
+
+# relay spec-approve 007 -Decision "...": approves a draft spec on main with
+# the person as author. Refuses a dirty main folder, an approved spec and a
+# spec with a FAIL in relay check; then nothing changes.
+function Invoke-RelaySpecApprove([string]$spec, [string]$decision, [string]$by) {
+    if ($spec -notmatch '^\d{3,}$') { throw "Name the spec by its number, e.g.: relay spec-approve 007 -Decision `"...`"" }
+    $decision = ($decision -replace '\s+', ' ').Trim()
+    if (-not $decision) { throw "Give the decision with -Decision, e.g. `"All open questions with their recommendation`"." }
+    if ($decision.Length -gt 2000) { throw "The decision is longer than 2000 characters." }
+    $person = Get-PersonIdentity $by
+    $dirty = (Invoke-Quiet 'git' @('-C', $root, 'status', '--porcelain', '--untracked-files=no')).output
+    if ($dirty.Trim()) { throw "The main folder has uncommitted changes; spec-approve changes nothing. Commit or stash them first:`n$dirty" }
+    Update-Main
+    $file = Get-SpecFile $spec
+    $text = [System.IO.File]::ReadAllText($file.FullName) -replace "`r`n", "`n"
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $text.TrimEnd("`n").Split("`n")) { $lines.Add($l) }
+    $statusAt = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\*\*Status:\*\*') { $statusAt = $i; break } }
+    if ($statusAt -ge 0 -and $lines[$statusAt] -match '(approved|in progress)') { throw "Spec $($file.Name) is already approved: $($lines[$statusAt])" }
+    if (-not (Invoke-RelayCheck $spec $true)) { throw "Spec $spec has a FAIL in relay check (see above); spec-approve changes nothing." }
+    if ($statusAt -lt 0) { throw "Spec $($file.Name) has no **Status:** line." }
+
+    $date = Get-Date -Format 'yyyy-MM-dd'
+    $lines[$statusAt] = "**Status:** approved ($date, $($person.name): $decision)"
+    $bullet = "- **Decided ($date, $($person.name)):** $decision"
+    $openAt = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^## Open questions') { $openAt = $i; break } }
+    if ($openAt -ge 0) {
+        $at = $openAt + 1
+        while ($at -lt $lines.Count -and -not $lines[$at].Trim()) { $at++ }
+        if ($at -ge $lines.Count -or $lines[$at] -match '^## ') { $lines.Insert($openAt + 1, ''); $lines.Insert($openAt + 2, $bullet) }
+        else { $lines.Insert($at, $bullet) }
+    } else {
+        # No section yet: put it before the implementation notes, or at the end.
+        $notesAt = $lines.Count
+        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^## Implementation notes') { $notesAt = $i; break } }
+        $lines.Insert($notesAt, '')
+        $lines.Insert($notesAt, $bullet)
+        $lines.Insert($notesAt, '')
+        $lines.Insert($notesAt, '## Open questions')
+    }
+    [System.IO.File]::WriteAllText($file.FullName, (($lines -join "`n").TrimEnd("`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+    $oldName = $env:GIT_AUTHOR_NAME; $oldEmail = $env:GIT_AUTHOR_EMAIL
+    $env:GIT_AUTHOR_NAME = $person.name; $env:GIT_AUTHOR_EMAIL = $person.email
+    try {
+        Invoke-GitChecked @('-C', $root, 'add', '--', "docs/specs/$($file.Name)") | Out-Null
+        Invoke-GitChecked @('-C', $root, 'commit', '-q', '-m', "spec: $spec approved ($($person.name))", '--', "docs/specs/$($file.Name)") | Out-Null
+    } catch {
+        # Changes nothing: unstage and restore the spec.
+        Invoke-Quiet 'git' @('-C', $root, 'reset', '-q', '--', "docs/specs/$($file.Name)") | Out-Null
+        Invoke-Quiet 'git' @('-C', $root, 'checkout', '--', "docs/specs/$($file.Name)") | Out-Null
+        throw
+    } finally { $env:GIT_AUTHOR_NAME = $oldName; $env:GIT_AUTHOR_EMAIL = $oldEmail }
+    $push = Invoke-Quiet 'git' @('-C', $root, 'push', '-q', 'origin', $mainBranch)
+    if ($push.code -ne 0) {
+        # Undo the local commit, so main matches origin and a retry works.
+        Invoke-Quiet 'git' @('-C', $root, 'reset', '-q', '--keep', 'HEAD~1') | Out-Null
+        throw "The push of the approval of spec $spec failed, nothing changed: $($push.output)"
+    }
+    Write-Host "Spec $spec approved by $($person.name) and pushed to $mainBranch."
+}
+
+# ---------------------------------------------------------------------------
+# Queue: autopilot jobs that a timer works off one by one (server mode)
+# ---------------------------------------------------------------------------
+
+# Branch names come from the command line, the queue and later the board; a
+# name like '--force' would reach git as an option. Only plain names pass.
+function Assert-BranchName([string]$branch) {
+    if ($branch -notmatch '^[A-Za-z0-9._/-]+$' -or $branch -match '\.\.' -or $branch -match '^[-/.]' -or
+        $branch -match '/$' -or $branch -match '\.lock$' -or $branch -match '//') {
+        throw "Not a usable branch name: '$branch'. Use letters, digits and . _ / - (not at the start)."
+    }
+}
+
+# .relay/queue.json: { "jobs": [ { id, specs, branch, added, state, ... } ] }
+# States: waiting, running, done, stopped, gate. Jobs are kept in the order
+# they were added; finished jobs stay as a record.
+function Get-QueuePath { return Join-Path $root '.relay/queue.json' }
+
+function Read-RelayQueue {
+    $path = Get-QueuePath
+    if (-not (Test-Path $path)) { return @() }
+    $text = [System.IO.File]::ReadAllText($path)
+    if (-not $text.Trim()) { return @() }
+    $data = $text | ConvertFrom-Json
+    return @($data.jobs | Where-Object { $_ })
+}
+
+# Writes the whole queue through a temporary file, so a reader never sees half a file.
+function Save-RelayQueue($jobs) {
+    $path = Get-QueuePath
+    $dir = Split-Path $path -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = ConvertTo-Json -InputObject ([pscustomobject]@{ jobs = @($jobs) }) -Depth 6
+    $tmpFile = "$path.tmp"
+    [System.IO.File]::WriteAllText($tmpFile, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force $tmpFile $path
+}
+
+function Set-JobField($job, [string]$name, $value) {
+    $job | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
+}
+
+# Re-reads the queue, changes one job and writes it back, so jobs added while
+# a run was busy are kept.
+function Update-QueueJob([string]$id, [hashtable]$fields) {
+    $jobs = @(Read-RelayQueue)
+    foreach ($job in $jobs) {
+        if ([string]$job.id -ne $id) { continue }
+        foreach ($key in $fields.Keys) { Set-JobField $job $key $fields[$key] }
+    }
+    Save-RelayQueue $jobs
+}
+
+# PowerShell 7 turns ISO dates from JSON into DateTime; show both the same way.
+function Format-RelayTime($value) {
+    if ($value -is [datetime]) { return $value.ToString('yyyy-MM-dd HH:mm') }
+    $parsed = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$value, [ref]$parsed)) { return $parsed.ToString('yyyy-MM-dd HH:mm') }
+    return [string]$value
+}
+
+function Show-RelayQueue {
+    $jobs = @(Read-RelayQueue)
+    if ($jobs.Count -eq 0) { Write-Host "The queue is empty. Add a job: relay queue add 004,007 -Branch mvp"; return }
+    Write-Host ""
+    foreach ($job in $jobs) {
+        $line = "  {0,-4} {1,-8} {2,-20} {3,-16} added {4}" -f $job.id, $job.state, $job.branch, (@($job.specs) -join ','), (Format-RelayTime $job.added)
+        if ($job.reason) { $line += " - $($job.reason)" }
+        Write-Host $line
+    }
+}
+
+function Add-RelayQueueJob([string]$specsArg, [string]$branchArg) {
+    $specs = @($specsArg -split '[,\s]+' | Where-Object { $_ })
+    if ($specs.Count -eq 0) { throw "Name at least one spec, e.g.: relay queue add 004,007 -Branch mvp" }
+    foreach ($spec in $specs) {
+        if ($spec -notmatch '^\d+$') { throw "Not a spec number: $spec" }
+        Get-SpecFile $spec | Out-Null
+    }
+    $branch = [string]$autopilot.branch
+    if ($branchArg) { $branch = $branchArg }
+    Assert-BranchName $branch
+    if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) { throw "Autopilot runs never on $mainBranch. Choose another -Branch." }
+    $jobs = @(Read-RelayQueue)
+    # Ids never repeat, also after removing the newest job: the next id is
+    # kept in .relay/queue-next-id (issues and the board refer to job ids).
+    $next = 1
+    foreach ($job in $jobs) { if ([int]$job.id -ge $next) { $next = [int]$job.id + 1 } }
+    $idFile = Join-Path $root '.relay/queue-next-id'
+    if (Test-Path $idFile) {
+        $stored = 0
+        if ([int]::TryParse(([System.IO.File]::ReadAllText($idFile)).Trim(), [ref]$stored) -and $stored -gt $next) { $next = $stored }
+    }
+    $job = [pscustomobject][ordered]@{ id = [string]$next; specs = @($specs); branch = $branch; added = (Get-Date).ToString('o'); state = 'waiting' }
+    Save-RelayQueue (@($jobs) + $job)
+    [System.IO.File]::WriteAllText($idFile, [string]($next + 1), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Queued job $($job.id): specs $($specs -join ',') on $branch."
+}
+
+function Remove-RelayQueueJob([string]$id) {
+    $jobs = @(Read-RelayQueue)
+    $job = $jobs | Where-Object { [string]$_.id -eq $id } | Select-Object -First 1
+    if (-not $job) { throw "No job $id in the queue." }
+    if ($job.state -ne 'waiting') { throw "Job $id is $($job.state); only waiting jobs can be removed." }
+    Save-RelayQueue @($jobs | Where-Object { [string]$_.id -ne $id })
+    Write-Host "Removed job $id."
+}
+
+# True when any autopilot run on this repository holds its lock.
+function Get-ActiveAutopilotLocks {
+    $active = @()
+    foreach ($file in @(Get-ChildItem (Join-Path $root '.relay') -Filter 'autopilot-*.lock' -ErrorAction SilentlyContinue)) {
+        $lock = Read-AutopilotLock $file.FullName
+        if (Test-AutopilotLockActive $lock) { $active += $lock }
+    }
+    return $active
+}
+
+# Runs at most one job: the oldest that is not finished. A timer calls this
+# every few minutes. Returns the exit code of the run (0 when nothing ran).
+function Invoke-RelayQueueRun {
+    $stop = Get-RelayStop
+    if ($stop) {
+        Write-Host "Stop switch is set (by $($stop.by), $(Format-RelayTime $stop.time)); nothing runs. Clear it with: relay stop -Clear"
+        return 0
+    }
+    $active = @(Get-ActiveAutopilotLocks)
+    if ($active.Count -gt 0) {
+        Write-Host "An autopilot run is active on $($active[0].branch) since $(Format-RelayTime $active[0].started); nothing started."
+        return 0
+    }
+    $jobs = @(Read-RelayQueue)
+    $job = $jobs | Where-Object { @('waiting', 'running', 'gate') -contains [string]$_.state } | Select-Object -First 1
+    if (-not $job) { Write-Host "No waiting job in the queue."; return 0 }
+    $script:currentJob = $job
+    Initialize-JobIssue $job
+    Sync-RelayChannel $job
+    if ($job.state -eq 'gate') {
+        # A job at a gate blocks the queue until a person approves it: later
+        # jobs could build on code that still changes (spec 004).
+        $pendingGates = Read-RelayMap 'gates.json'
+        $approvals = Read-RelayMap 'approvals.json'
+        $waitingKeys = @($pendingGates.Keys | Where-Object { [string]$pendingGates[$_].branch -eq [string]$job.branch -and -not ($approvals.Contains($_) -and [string]$approvals[$_].gate -eq [string]$pendingGates[$_].id) })
+        if ($waitingKeys.Count -gt 0) {
+            Write-Host "Job $($job.id) waits at a gate: $($waitingKeys -join ', '). Approve with: relay approve $($waitingKeys[0])"
+            return 0
+        }
+    }
+    if ($job.state -eq 'running') {
+        # The job's process may still be busy before it takes the branch lock
+        # (spec checks); same rule as for locks: alive on this host = active.
+        if (Test-AutopilotLockActive ([pscustomobject]@{ pid = $job.pid; host = $job.host; started = $job.started })) {
+            Write-Host "Job $($job.id) is running (pid $($job.pid)); nothing started."
+            return 0
+        }
+        Write-Host "Job $($job.id) was running, but its process is gone; running it again."
+    }
+
+    $id = [string]$job.id
+    Update-QueueJob $id @{ state = 'running'; started = (Get-Date).ToString('o'); reason = ''; pid = $PID; host = [Environment]::MachineName }
+    Write-Host "Queue: job $id, specs $(@($job.specs) -join ',') on $($job.branch)."
+    $state = 'done'; $reason = ''; $code = 0
+    try {
+        # Out-Host: whatever the run writes must not become the return value.
+        Invoke-RelayAutopilot (@($job.specs) -join ',') ([string]$job.branch) $false $false | Out-Host
+    } catch {
+        $state = 'stopped'; $reason = $_.Exception.Message; $code = 1
+        if ($script:runExit -eq 3) { $state = 'gate'; $code = 3 }
+        if ($script:runExit -eq 4) {
+            $code = 4
+            # The stop switch pauses the job; relay stop -Clear lets it go on.
+            # A budget stop stays stopped, or the timer would restart it at once.
+            if ($script:runStopKind -eq 'switch') { $state = 'waiting' }
+        }
+        # Lost the race for the branch lock: the job did not run, so it waits.
+        if ($reason -like 'Another autopilot run is active*') { $state = 'waiting'; $code = 0 }
+        Write-Host $reason
+    }
+    if ($state -eq 'done' -and $script:runHold) { $state = 'waiting'; $reason = $script:runHold }
+    if ($state -eq 'stopped' -and $code -eq 1 -and $reason -notlike 'Autopilot stopped at task*') {
+        # Errors before any task (spec check, merge conflict) reach the person too.
+        Send-RelayMessage ([string]$job.branch) "job $id stopped: $reason"
+    }
+    if ($state -eq 'done' -and $job.issue -and (Test-RelayGh)) {
+        Invoke-Gh @('issue', 'close', [string]$job.issue, '--comment', "$relayMarker`nJob $id is done. Review the pull request $($job.branch) -> $mainBranch.") | Out-Null
+    }
+    Update-QueueJob $id @{ state = $state; ended = (Get-Date).ToString('o'); reason = $reason }
+    Write-Host "Queue: job $id is $state."
+    return $code
+}
+
+function Invoke-RelayQueue([string]$sub, [string]$value, [string]$branchArg) {
+    switch ($sub) {
+        ''       { Show-RelayQueue; return 0 }
+        'list'   { Show-RelayQueue; return 0 }
+        'add'    { Add-RelayQueueJob $value $branchArg; return 0 }
+        'remove' { Remove-RelayQueueJob $value; return 0 }
+        'run'    { return (Invoke-RelayQueueRun) }
+        default  { throw "Unknown queue command '$sub'. Use: relay queue [list | add <specs> -Branch <b> | run | remove <id>]" }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Dashboard: one self-contained HTML page with the state of the repository
+# ---------------------------------------------------------------------------
+
+function ConvertTo-HtmlText([string]$text) { return [System.Net.WebUtility]::HtmlEncode($text) }
+
+# Reads a file at a git ref; $null when it does not exist there.
+function Get-GitText([string]$ref, [string]$path) {
+    $r = Invoke-Quiet 'git' @('-C', $root, 'show', "${ref}:$path")
+    if ($r.code -ne 0) { return $null }
+    return $r.output
+}
+
+# Parses a spec text into number, title, status, task counts and next task.
+function Get-SpecSummary([string]$name, [string]$text) {
+    $lines = @($text -split "`r?`n")
+    $title = (($lines | Select-Object -First 1) -replace '^#\s*', '').Trim()
+    $status = ''
+    $statusLine = $lines | Where-Object { $_ -match '^\*\*Status:\*\*\s*(.+)$' } | Select-Object -First 1
+    if ($statusLine -match '^\*\*Status:\*\*\s*(.+)$') { $status = $Matches[1].Trim() }
+    $tasks = @($lines | Where-Object { $_ -match '^### \[(.)\] Task \d+\s+\S\s+.+$' })
+    $done = @($tasks | Where-Object { $_ -match '^### \[x\]' }).Count
+    $next = ''
+    $open = $tasks | Where-Object { $_ -match '^### \[ \] Task (\d+)\s+\S\s+(.+)$' } | Select-Object -First 1
+    if ($open -match '^### \[ \] Task (\d+)\s+\S\s+(.+)$') { $next = "Task $($Matches[1]): $($Matches[2].Trim())" }
+    $group = 'draft'
+    if ($tasks.Count -gt 0 -and $done -eq $tasks.Count) { $group = 'done' }
+    elseif ($status -match '^(done|finished|superseded|dropped|obsolete)') { $group = 'done' }
+    elseif ($done -gt 0) { $group = 'progress' }
+    elseif ($status -match '(approved|in progress)') { $group = 'approved' }
+    return [pscustomobject]@{ name = $name; number = (($name -split '-')[0]); title = $title; status = $status; done = $done; total = $tasks.Count; next = $next; group = $group }
+}
+
+# Last N non-empty lines of a text (Markdown headings skipped).
+function Get-TailLines([string]$text, [int]$count) {
+    if (-not $text) { return @() }
+    return @(@($text -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch '^#' }) | Select-Object -Last $count)
+}
+
+# Dates from JSON are DateTime in PowerShell 7 and strings in 5.1; the state
+# always carries ISO 8601 strings.
+function ConvertTo-IsoTime($value) {
+    if ($null -eq $value -or "$value" -eq '') { return $null }
+    if ($value -is [datetime]) { return $value.ToString('o') }
+    return [string]$value
+}
+
+# A spec in detail for relay state: summary, tasks with acceptance items, and
+# open questions.
+function Get-SpecDetail([string]$name, [string]$text) {
+    $summary = Get-SpecSummary $name $text
+    $lines = @($text -split "`r?`n")
+    $tasks = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $lastItem = $null
+    foreach ($line in $lines) {
+        # A wrapped acceptance item: indented lines that are no new bullet.
+        if ($lastItem -and $line -match '^\s{3,}\S' -and $line -notmatch '^\s*- ') { $lastItem.text += ' ' + $line.Trim(); continue }
+        $lastItem = $null
+        if ($line -match '^### ') {
+            $current = $null
+            if ($line -match '^### \[( |x)\] Task (\d+)\s+\S\s+(.+)$') {
+                $current = [pscustomobject][ordered]@{ number = [int]$Matches[2]; title = $Matches[3].Trim(); done = ($Matches[1] -eq 'x'); model = ''; acceptance = (New-Object System.Collections.Generic.List[object]) }
+                $tasks.Add($current)
+            }
+            continue
+        }
+        if ($line -match '^## ') { $current = $null; continue }
+        if (-not $current) { continue }
+        if ($line -match '^\s*- \*\*Model:\*\*\s*`?([^`\s]+)') { $current.model = $Matches[1] }
+        elseif ($line -match '^\s*- \[( |x)\]\s*(.+)$') {
+            $itemText = $Matches[2].Trim()
+            $manual = $itemText -match '^\(manual\)\s*'
+            if ($manual) { $itemText = ($itemText -replace '^\(manual\)\s*', '') }
+            $lastItem = [pscustomobject][ordered]@{ text = $itemText; done = ($Matches[1] -eq 'x'); manual = [bool]$manual }
+            $current.acceptance.Add($lastItem)
+        }
+    }
+    foreach ($t in $tasks) { $t.acceptance = $t.acceptance.ToArray() }
+    $questions = @((Get-SpecQuestions $lines).questions | ForEach-Object {
+        [pscustomobject][ordered]@{ line = $_.line; text = (($_.text -replace '^-\s*', '').Trim()); decided = [bool]$_.decided; recommendation = $_.recommendation }
+    })
+    return [pscustomobject][ordered]@{
+        number = $summary.number; name = $summary.name; title = $summary.title; status = $summary.status; group = $summary.group
+        done = $summary.done; total = $summary.total; next = $summary.next
+        tasks = $tasks.ToArray(); questions = $questions
+    }
+}
+
+# QUESTIONS.md lines as entries: "- 004-t2: text" with spec and task, the
+# indented answer lines below it in answers, the line as written in line.
+function ConvertFrom-QuestionLines([string]$text) {
+    $entries = New-Object System.Collections.Generic.List[object]
+    if (-not $text) { return @() }
+    $current = $null
+    foreach ($l in @($text -split "`r?`n")) {
+        if (-not $l.Trim() -or $l -match '^#') { continue }
+        if ($l -match '^\s+-\s*(.+)$' -and $current) { $current.answers += $Matches[1].Trim(); $current.lines += $l; continue }
+        $spec = ''; $task = 0; $body = ($l -replace '^-\s*', '').Trim()
+        if ($body -match '^(\d{3,})-t(\d+):\s*(.*)$') { $spec = $Matches[1]; $task = [int]$Matches[2]; $body = $Matches[3] }
+        $current = [pscustomobject][ordered]@{ spec = $spec; task = $task; key = $(if ($spec) { "$spec-t$task" } else { '' }); text = $body; answers = @(); line = $l; lines = @($l) }
+        $entries.Add($current)
+    }
+    return $entries.ToArray()
+}
+
+# Everything the dashboard and the board show, as one object (relay state
+# -Json; fields documented in board/STATE.md). Reads git and .relay/ only,
+# writes nothing except a git fetch, and prints nothing.
+function Get-RelayState([string]$branchArg) {
+    $branch = [string]$autopilot.branch
+    if ($dashboard.branch) { $branch = [string]$dashboard.branch }
+    if ($branchArg) { $branch = $branchArg }
+    $notes = New-Object System.Collections.Generic.List[string]
+
+    $fetch = Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin')
+    if ($fetch.code -ne 0) { $notes.Add("git fetch failed, showing the last known state: $($fetch.output)") }
+    $branchRef = "origin/$branch"
+    $hasBranch = (Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', $branchRef)).code -eq 0
+    $mainRef = "origin/$mainBranch"
+    if ((Invoke-Quiet 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', $mainRef)).code -ne 0) { $mainRef = 'HEAD' }
+
+    # Specs: branch wins over main, main over the working tree.
+    $specs = [ordered]@{}
+    $folder = Join-Path $root 'docs/specs'
+    foreach ($file in @(Get-ChildItem $folder -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+-' })) {
+        $specs[$file.Name] = [System.IO.File]::ReadAllText($file.FullName)
+    }
+    $refs = @($mainRef)
+    if ($hasBranch) { $refs += $branchRef }
+    foreach ($ref in $refs) {
+        $list = Invoke-Quiet 'git' @('-C', $root, 'ls-tree', '--name-only', "${ref}:docs/specs")
+        if ($list.code -ne 0) { continue }
+        foreach ($name in @($list.output -split "`n" | Where-Object { $_ -match '^\d+-.*\.md$' })) {
+            $text = Get-GitText $ref "docs/specs/$name"
+            if ($null -ne $text) { $specs[$name] = $text }
+        }
+    }
+    $specList = @($specs.Keys | Sort-Object | ForEach-Object { Get-SpecDetail ($_ -replace '\.md$', '') $specs[$_] })
+
+    $locks = @(Get-ActiveAutopilotLocks | ForEach-Object {
+        [pscustomobject][ordered]@{ branch = [string]$_.branch; pid = [int]$_.pid; host = [string]$_.host; started = (ConvertTo-IsoTime $_.started) }
+    })
+    $stop = Get-RelayStop
+    if ($stop) { $stop = [pscustomobject][ordered]@{ by = [string]$stop.by; time = (ConvertTo-IsoTime $stop.time); via = [string]$stop.via } }
+
+    # A damaged file in .relay/ becomes a note, not a missing state.
+    $queueJobs = @()
+    try { $queueJobs = @(Read-RelayQueue) } catch { $notes.Add("Could not read .relay/queue.json: $($_.Exception.Message)") }
+    $queue = @($queueJobs | ForEach-Object {
+        $job = $_
+        [pscustomobject][ordered]@{
+            id = [string]$job.id; specs = @(@($job.specs) | ForEach-Object { [string]$_ }); branch = [string]$job.branch; state = [string]$job.state
+            added = (ConvertTo-IsoTime $job.added); started = (ConvertTo-IsoTime $job.started); ended = (ConvertTo-IsoTime $job.ended)
+            reason = [string]$job.reason; issue = [string]$job.issue
+        }
+    })
+
+    $pendingGates = [ordered]@{}; $approvals = [ordered]@{}
+    try { $pendingGates = Read-RelayMap 'gates.json'; $approvals = Read-RelayMap 'approvals.json' }
+    catch { $notes.Add("Could not read .relay/gates.json or approvals.json: $($_.Exception.Message)") }
+    $gateList = @($pendingGates.Keys | ForEach-Object {
+        $g = $pendingGates[$_]
+        $approval = $null
+        if ($approvals.Contains($_) -and [string]$approvals[$_].gate -eq [string]$g.id) { $approval = $approvals[$_] }
+        [pscustomobject][ordered]@{
+            key = [string]$_; spec = [string]$g.spec; task = [int]$g.task; branch = [string]$g.branch; time = (ConvertTo-IsoTime $g.time)
+            gates = @(@($g.gates) | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.name; files = @(@($_.files) | ForEach-Object { [string]$_ }) } })
+            approved = [bool]$approval; approvedBy = $(if ($approval) { [string]$approval.by } else { $null })
+        }
+    })
+
+    $logRef = $mainRef
+    if ($hasBranch) { $logRef = $branchRef } else { $notes.Add("Branch $branch not found on origin; log and commits are from $mainBranch.") }
+    $logLines = @(Get-TailLines (Get-GitText $logRef "$($autopilot.logDir)/LOG.md") 200)
+    $questionEntries = @(ConvertFrom-QuestionLines (Get-GitText $logRef "$($autopilot.logDir)/QUESTIONS.md") | Select-Object -Last 200)
+    $files = @(@($dashboard.files) | ForEach-Object { [pscustomobject][ordered]@{ path = [string]$_; lines = @(Get-TailLines (Get-GitText $logRef ([string]$_)) 200) } })
+
+    $runs = @()
+    $runText = Get-GitText $logRef "$($autopilot.logDir)/runs.jsonl"
+    if ($runText) {
+        $runs = @(@($runText -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { $l = $_; try { $l | ConvertFrom-Json } catch { $null } } | Where-Object { $_ } | Select-Object -Last 200)
+        foreach ($r in $runs) {
+            foreach ($f in @('start', 'end')) { $r | Add-Member -NotePropertyName $f -NotePropertyValue (ConvertTo-IsoTime $r.$f) -Force }
+        }
+    }
+
+    # Commits: "(spec 004, task 2)" in the subject gives spec and task.
+    $commits = @()
+    $log = Invoke-Quiet 'git' @('-C', $root, 'log', '-30', '--format=%H|%h|%aI|%s', $logRef)
+    if ($log.code -eq 0) {
+        $commits = @(@($log.output -split "`n" | Where-Object { $_ -match '^[0-9a-f]{40}\|' }) | ForEach-Object {
+            $p = $_ -split '\|', 4
+            $cSpec = $null; $cTask = $null
+            if ($p[3] -match '\(spec (\d{3,}), task (\d+)') { $cSpec = $Matches[1]; $cTask = [int]$Matches[2] }
+            [pscustomobject][ordered]@{ sha = $p[0]; short = $p[1]; date = $p[2]; subject = $p[3]; spec = $cSpec; task = $cTask }
+        })
+    }
+
+    $ci = $null
+    $pr = $null
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $ghRuns = Invoke-Quiet 'gh' @('run', 'list', '--branch', $branch, '--limit', '5', '--json', 'status,conclusion,displayTitle,createdAt,headSha', '--jq', '.[] | [.createdAt, .status, (.conclusion // ""), .headSha[0:7], .displayTitle] | join("|")')
+        if ($ghRuns.code -eq 0) {
+            # Only lines in the asked format (gh may add notices on stderr).
+            $ci = @(@($ghRuns.output -split "`n" | Where-Object { ($_ -split '\|').Count -ge 5 }) | ForEach-Object {
+                $p = $_ -split '\|', 5
+                [pscustomobject][ordered]@{ created = $p[0]; status = $p[1]; conclusion = $p[2]; sha = $p[3]; title = $p[4] }
+            })
+        }
+        $prList = Invoke-Quiet 'gh' @('pr', 'list', '--head', $branch, '--state', 'all', '--json', 'url', '--jq', '.[0].url')
+        if ($prList.code -eq 0 -and $prList.output.Trim() -match '^https?://\S+$') { $pr = [pscustomobject]@{ url = $prList.output.Trim() } }
+    }
+
+    # The repository name from origin, not the folder (worktrees have other names).
+    $displayName = $repoName
+    $remoteUrl = Invoke-Quiet 'git' @('-C', $root, 'remote', 'get-url', 'origin')
+    if ($remoteUrl.code -eq 0 -and $remoteUrl.output.Trim()) { $displayName = (($remoteUrl.output.Trim() -replace '\.git$', '') -split '[/:]')[-1] }
+
+    return [pscustomobject][ordered]@{
+        generated = (Get-Date).ToString('o'); repo = $displayName; branch = $branch; mainBranch = $mainBranch
+        logBranch = ($logRef -replace '^origin/', ''); logDir = [string]$autopilot.logDir; notes = $notes.ToArray()
+        locks = $locks; stop = $stop; queue = $queue; specs = $specList; gates = $gateList; questions = $questionEntries
+        log = $logLines; files = $files; runs = $runs; commits = $commits; ci = $ci; pr = $pr
+    }
+}
+
+# relay state [-Json]: the state as JSON (for the board) or a short summary.
+function Invoke-RelayState([string]$branchArg, [bool]$json) {
+    $state = Get-RelayState $branchArg
+    if ($json) {
+        # Write-Output, not Write-Host: stdout carries only the JSON object.
+        Write-Output (ConvertTo-Json -InputObject $state -Depth 10 -Compress)
+        return
+    }
+    $done = ($state.specs | Measure-Object -Property done -Sum).Sum
+    $total = ($state.specs | Measure-Object -Property total -Sum).Sum
+    Write-Host "$($state.repo): branch $($state.branch), $(@($state.specs).Count) specs, $done/$total tasks done"
+    Write-Host "  queue: $(@($state.queue | Where-Object { $_.state -ne 'done' }).Count) open job(s), gates waiting: $(@($state.gates | Where-Object { -not $_.approved }).Count), locks: $(@($state.locks).Count), stop switch: $(if ($state.stop) { 'set' } else { 'off' })"
+    foreach ($n in $state.notes) { Write-Host "  note: $n" }
+}
+
+function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
+    $out = Join-Path $root '.relay/dashboard.html'
+    if ($outArg) { $out = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $outArg)) }
+    $state = Get-RelayState $branchArg
+    $branch = $state.branch
+    $notes = @($state.notes)
+    $summaries = @($state.specs)
+    $locks = @($state.locks)
+    $count = [int]$dashboard.lines
+    $logLines = @($state.log | Select-Object -Last $count)
+    $questionLines = @(@($state.questions | ForEach-Object { $_.lines }) | Select-Object -Last $count)
+    $extra = @($state.files | ForEach-Object { [pscustomobject]@{ path = $_.path; lines = @($_.lines | Select-Object -Last $count) } })
+    # Run record: the last runs with their tasks, minutes and reported cost.
+    $runRows = @()
+    $records = @($state.runs)
+    $runIds = @($records | ForEach-Object { [string]$_.run } | Select-Object -Unique | Select-Object -Last 5)
+    foreach ($rid in $runIds) {
+        $items = @($records | Where-Object { [string]$_.run -eq $rid })
+        $costs = @($items | Where-Object { $null -ne $_.costUsd })
+        $runRows += [pscustomobject]@{
+            run = $rid; tasks = $items.Count
+            minutes = [math]::Round((($items | Measure-Object -Property minutes -Sum).Sum), 1)
+            cost = $(if ($costs.Count) { [math]::Round((($costs | Measure-Object -Property costUsd -Sum).Sum), 2) } else { $null })
+            results = (@($items | Group-Object result | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')
+            last = (@($items | ForEach-Object { "$($_.spec)-t$($_.task) $($_.result) $($_.minutes) min" }) -join '; ')
+        }
+    }
+    $commits = @($state.commits | Select-Object -First 10 | ForEach-Object { "$($_.short)|$(([string]$_.date).Substring(0, 16).Replace('T', ' '))|$($_.subject)" })
+    $ci = $null
+    if ($null -ne $state.ci) { $ci = @($state.ci | ForEach-Object { "$($_.created)|$($_.status)|$($_.conclusion)|$($_.sha)|$($_.title)" }) }
+    $logRef = $state.logBranch
+
+    # --- HTML ---------------------------------------------------------------
+    $h = New-Object System.Text.StringBuilder
+    function Add([string]$text) { [void]$h.Append($text) }
+    $displayName = $state.repo
+    $repoTitle = ConvertTo-HtmlText $displayName
+    $now = Get-Date -Format 'yyyy-MM-dd HH:mm'
+    Add "<!DOCTYPE html>`n<html lang=`"en`"><head><meta charset=`"utf-8`"><meta name=`"viewport`" content=`"width=device-width, initial-scale=1`">"
+    if ([int]$dashboard.refreshSeconds -gt 0) { Add "<meta http-equiv=`"refresh`" content=`"$([int]$dashboard.refreshSeconds)`">" }
+    Add "<title>relay - $repoTitle</title><style>"
+    Add ':root{--bg:#fafaf7;--fg:#1d1d1b;--muted:#6b6b66;--line:#e2e1db;--card:#fff;--accent:#2f6f5e;--warn:#a5531b;--ok:#2f6f5e;--bad:#b3261e;--bar:#e9e8e2}'
+    Add '@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe6;--muted:#9c9b94;--line:#2c2c2a;--card:#1f1f1d;--accent:#7fc4ad;--warn:#e3a06b;--ok:#7fc4ad;--bad:#f2867c;--bar:#2c2c2a}}'
+    Add '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}'
+    Add 'main{max-width:960px;margin:0 auto;padding:20px 16px 48px}h1{font-size:22px;margin:0 0 2px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 10px}'
+    Add '.sub{color:var(--muted);font-size:13px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:16px}'
+    Add '.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:22px}.stat span{color:var(--muted);font-size:12px}'
+    Add '.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:8px}.run{border-color:var(--accent)}'
+    Add '.spec{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center}.spec .t{font-weight:600}.spec .n{color:var(--muted);font-size:13px;grid-column:1/3}'
+    Add '.bar{grid-column:1/3;height:6px;background:var(--bar);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}'
+    Add '.count{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}ul.lines{list-style:none;margin:0;padding:0;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}ul.lines li{padding:4px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}'
+    Add '.note{color:var(--warn);font-size:13px}.ok{color:var(--ok)}.bad{color:var(--bad)}details summary{cursor:pointer;color:var(--muted);margin:8px 0}'
+    Add "</style></head><body><main>"
+    Add "<h1>$repoTitle</h1><div class=`"sub`">relay dashboard &middot; branch $(ConvertTo-HtmlText $branch) &middot; generated $now</div>"
+    foreach ($n in $notes) { Add "<p class=`"note`">$(ConvertTo-HtmlText $n)</p>" }
+
+    $tasksTotal = ($summaries | Measure-Object -Property total -Sum).Sum
+    $tasksDone = ($summaries | Measure-Object -Property done -Sum).Sum
+    if (-not $tasksTotal) { $tasksTotal = 0; $tasksDone = 0 }
+    $groups = [ordered]@{ progress = 'In progress'; approved = 'Approved, not started'; draft = 'Draft'; done = 'Done' }
+    Add "<div class=`"stats`">"
+    Add "<div class=`"stat`"><b>$tasksDone/$tasksTotal</b><span>tasks done</span></div>"
+    foreach ($g in $groups.Keys) { Add "<div class=`"stat`"><b>$(@($summaries | Where-Object { $_.group -eq $g }).Count)</b><span>$($groups[$g])</span></div>" }
+    Add "</div>"
+
+    Add "<h2>Running</h2>"
+    if ($locks.Count -eq 0) { Add "<div class=`"card`">No autopilot run holds a lock on this machine.</div>" }
+    foreach ($l in $locks) { Add "<div class=`"card run`">Autopilot on <b>$(ConvertTo-HtmlText ([string]$l.branch))</b> since $(ConvertTo-HtmlText ([string]$l.started)) (pid $([int]$l.pid), $(ConvertTo-HtmlText ([string]$l.host)))</div>" }
+
+    foreach ($g in $groups.Keys) {
+        $items = @($summaries | Where-Object { $_.group -eq $g })
+        if ($items.Count -eq 0) { continue }
+        if ($g -eq 'done') { Add "<h2>$($groups[$g])</h2><details><summary>$($items.Count) specs</summary>" } else { Add "<h2>$($groups[$g])</h2>" }
+        foreach ($sp in $items) {
+            $pct = 0; if ($sp.total -gt 0) { $pct = [int](100 * $sp.done / $sp.total) }
+            $detail = ConvertTo-HtmlText $sp.status
+            if ($sp.next -and $g -ne 'done') { $detail = "next: " + (ConvertTo-HtmlText $sp.next) + " &middot; " + $detail }
+            Add "<div class=`"card spec`"><span class=`"t`">$(ConvertTo-HtmlText $sp.title)</span><span class=`"count`">$($sp.done)/$($sp.total)</span><div class=`"bar`"><i style=`"width:$pct%`"></i></div><span class=`"n`">$detail</span></div>"
+        }
+        if ($g -eq 'done') { Add "</details>" }
+    }
+
+    $sections = @(
+        [pscustomobject]@{ title = "Autopilot log ($($autopilot.logDir)/LOG.md)"; lines = $logLines },
+        [pscustomobject]@{ title = "Open questions ($($autopilot.logDir)/QUESTIONS.md)"; lines = $questionLines }
+    )
+    foreach ($e in $extra) { $sections += [pscustomobject]@{ title = $e.path; lines = $e.lines } }
+    foreach ($sec in $sections) {
+        Add "<h2>$(ConvertTo-HtmlText $sec.title)</h2><div class=`"card`">"
+        if (@($sec.lines).Count -eq 0) { Add "<span class=`"sub`">nothing yet</span>" }
+        else { Add "<ul class=`"lines`">"; foreach ($line in @($sec.lines)) { Add "<li>$(ConvertTo-HtmlText $line)</li>" }; Add "</ul>" }
+        Add "</div>"
+    }
+
+    Add "<h2>Runs ($(ConvertTo-HtmlText $autopilot.logDir)/runs.jsonl)</h2><div class=`"card`">"
+    if ($runRows.Count -eq 0) { Add "<span class=`"sub`">nothing yet</span>" }
+    else {
+        Add "<ul class=`"lines`">"
+        foreach ($run in @($runRows | Sort-Object run -Descending)) {
+            $costText = ''; if ($null -ne $run.cost) { $costText = " &middot; $($run.cost) USD" }
+            Add "<li><b>$(ConvertTo-HtmlText $run.run)</b> &middot; $($run.tasks) task(s) &middot; $($run.minutes) min$costText &middot; $(ConvertTo-HtmlText $run.results)<br><span class=`"sub`">$(ConvertTo-HtmlText $run.last)</span></li>"
+        }
+        Add "</ul>"
+    }
+    Add "</div>"
+
+    Add "<h2>Commits on $(ConvertTo-HtmlText ($logRef -replace '^origin/', ''))</h2><div class=`"card`"><ul class=`"lines`">"
+    foreach ($c in $commits) { $p = $c -split '\|', 3; Add "<li>$(ConvertTo-HtmlText $p[1]) &middot; $(ConvertTo-HtmlText $p[0]) &middot; $(ConvertTo-HtmlText $p[2])</li>" }
+    Add "</ul></div>"
+
+    Add "<h2>CI</h2><div class=`"card`">"
+    if ($null -eq $ci) { Add "<span class=`"sub`">CI runs are not available (no logged-in GitHub CLI).</span>" }
+    elseif ($ci.Count -eq 0) { Add "<span class=`"sub`">No CI runs on this branch.</span>" }
+    else {
+        Add "<ul class=`"lines`">"
+        foreach ($c in $ci) {
+            $p = $c -split '\|', 5
+            $state = $p[2]; if (-not $state) { $state = $p[1] }
+            $cls = ''; if ($state -eq 'success') { $cls = 'ok' } elseif ($state -match 'failure|cancelled|timed_out') { $cls = 'bad' }
+            Add "<li><span class=`"$cls`">$(ConvertTo-HtmlText $state)</span> &middot; $(ConvertTo-HtmlText $p[0]) &middot; $(ConvertTo-HtmlText $p[3]) &middot; $(ConvertTo-HtmlText $p[4])</li>"
+        }
+        Add "</ul>"
+    }
+    Add "</div></main></body></html>`n"
+
+    $dir = Split-Path $out -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($out, $h.ToString(), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Dashboard written to $out ($($summaries.Count) specs, $tasksDone/$tasksTotal tasks done)."
 }
 
 # ---------------------------------------------------------------------------
@@ -1570,5 +2935,22 @@ switch ($Command) {
     'retro'    { Invoke-RelayRetro }
     'log'      { Invoke-RelayLog $Last }
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
-    'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
+    'autopilot' {
+        try { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
+        catch {
+            # A gate (3) or a budget (4) is an expected end, not an error.
+            if ($script:runExit -gt 1) { Write-Host $_.Exception.Message; exit $script:runExit }
+            throw
+        }
+    }
+    'dashboard' { Invoke-RelayDashboard $Branch $Out }
+    'approve'  { Invoke-RelayApprove $Target $By }
+    'stop'     { Invoke-RelayStop ([bool]$Clear) $By }
+    'state'    { Invoke-RelayState $Branch ([bool]$Json) }
+    'answer'   { Invoke-RelayAnswer $Target $Second $By $Branch }
+    'spec-approve' { Invoke-RelaySpecApprove $Target $Decision $By }
+    'queue'    {
+        $code = Invoke-RelayQueue $Target $Second $Branch
+        if ($code) { exit $code }
+    }
 }

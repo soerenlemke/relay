@@ -1,0 +1,31 @@
+# relay queue runner: works off one queued job, then writes the dashboard.
+# Started by relay-queue.timer every five minutes; systemd never starts a
+# second copy while one runs, and relay's lock guards the branch as well.
+# Install: see server/README.md.
+
+[Unit]
+Description=relay queue run (one autopilot job) and dashboard
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# 3 = a gate waits for approval, 4 = budget or stop switch: expected ends.
+SuccessExitStatus=3 4
+# A run can take hours; the budget (relay.config.json) limits it, not systemd.
+TimeoutStartSec=infinity
+# One container per run: only the work folder is mounted, no Docker socket,
+# no capabilities, secrets from the env file (readable by root only); --init
+# reaps processes the agents leave behind.
+ExecStart=/usr/bin/docker run --rm --name relay-queue --init \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/relay/relay.env \
+  -v /srv/relay:/work \
+  relay-runner queue run
+# Always refresh the page, also after a stopped task (exit code 1).
+ExecStopPost=/usr/bin/docker run --rm --name relay-dashboard --init \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/relay/relay.env \
+  -v /srv/relay:/work \
+  relay-runner dashboard -Out /work/dashboard/index.html

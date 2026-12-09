@@ -1,0 +1,8 @@
+node_modules
+dist
+test-results
+playwright-report
+src/**/*.test.ts
+src/**/*.test.tsx
+src/server/testdata
+e2e

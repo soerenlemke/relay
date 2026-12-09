@@ -1,5 +1,8 @@
 # Runs the end-to-end smoke test with stub agents on every push and PR.
 # Windows PowerShell 5.1 matters most: company machines often have nothing newer.
+# The board job checks the relay board (board/, spec 005): lint, types, unit
+# tests, build, the browser tests at phone and desktop width, the image and
+# the Compose file.
 name: smoke
 
 on:
@@ -25,3 +28,28 @@ jobs:
       - name: PowerShell 7
         shell: pwsh
         run: ./tests/smoke.ps1
+
+  board:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: board
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: board/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Compose file
+        working-directory: server
+        run: COMPOSE_PROFILES=board docker compose -f compose.yaml config --quiet
+      - name: Image
+        run: docker build -t relay-board .
