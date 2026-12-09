@@ -18,11 +18,15 @@ import {
   roleOf,
 } from './auth.ts';
 import type { Person } from './auth.ts';
+import { registerEvents } from './events.ts';
+import type { StateService } from './state.ts';
 
 export interface AppDeps {
   config: BoardConfig;
   /** Address of the connected client (the proxy, behind one). Tests pass their own. */
   remoteAddress?: (c: Context) => string | undefined;
+  /** The live state (GET /api/state, GET /api/events). */
+  state?: StateService;
   /** Adds the routes of later parts (state, actions, page) after login and checks. */
   extend?: (app: Hono<BoardEnv>) => void;
 }
@@ -206,6 +210,7 @@ export function createApp(deps: AppDeps): Hono<BoardEnv> {
     return c.json({ name: person.name, role: person.role, auth: config.auth });
   });
 
+  if (deps.state) registerEvents(app, deps.state);
   deps.extend?.(app);
   return app;
 }

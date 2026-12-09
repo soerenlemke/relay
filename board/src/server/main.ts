@@ -6,6 +6,8 @@ import { serve } from '@hono/node-server';
 import { ConfigError, loadConfig } from './config.ts';
 import type { BoardConfig } from './config.ts';
 import { createApp } from './app.ts';
+import { RelayRunner } from './relay.ts';
+import { StateService } from './state.ts';
 
 function start(): void {
   let config: BoardConfig;
@@ -20,7 +22,10 @@ function start(): void {
   }
   for (const warning of config.warnings) console.warn(`relay board: warning: ${warning}`);
 
-  const app = createApp({ config });
+  const runner = new RelayRunner({ command: config.relayCmd, cwd: config.repo });
+  const state = new StateService({ runner, repo: config.repo, refreshSeconds: config.refreshSeconds });
+  state.start();
+  const app = createApp({ config, state });
   serve({ fetch: app.fetch, hostname: config.bind, port: config.port }, (info) => {
     console.log(`relay board on http://${config.bind}:${info.port} (login: ${config.auth}, repository: ${config.repo})`);
   });

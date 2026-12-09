@@ -127,7 +127,7 @@ channel always agree.
         403
   - [x] `npm test`, `npm run lint`, `npm run typecheck` in `board/` pass
 
-### [ ] Task 4 - Live state: polling, file watch, Server-Sent Events
+### [x] Task 4 - Live state: polling, file watch, Server-Sent Events
 
 - **Files:** `board/src/server/state.ts` (create), `board/src/server/events.ts`
   (create), `board/src/server/app.ts` (modify), tests
@@ -141,11 +141,11 @@ channel always agree.
 - **Tests at:** state service with a stub `RELAY_CMD` (a Node script that
   prints fixture JSON) in Vitest.
 - **Acceptance:**
-  - [ ] Two clients on `/api/events` both get the new state after the stub's
+  - [x] Two clients on `/api/events` both get the new state after the stub's
         output changes
-  - [ ] A failing call keeps the last state and adds an error note
-  - [ ] Never two relay calls at once (counter in the stub)
-  - [ ] `npm test` in `board/` passes
+  - [x] A failing call keeps the last state and adds an error note
+  - [x] Never two relay calls at once (counter in the stub)
+  - [x] `npm test` in `board/` passes
 
 ### [ ] Task 5 - Actions API and audit log
 
@@ -312,3 +312,4 @@ channel always agree.
 - Task 1: `Get-RelayState` (with `Get-SpecDetail`, `ConvertFrom-QuestionLines`) collects everything; `relay state -Json` writes one compressed JSON object to stdout, `relay dashboard` renders from it. Extra fields: `logBranch`, `logDir`, `files` (dashboard.files); `questions` lists all QUESTIONS.md lines with their answers (the board decides what is open); wrapped acceptance items are joined; a damaged file in `.relay/` becomes a note. Fields in `board/STATE.md`.
 - Task 2: `relay answer 004-t2 "text"` (branch: -Branch, else the newest unfinished queue job of the spec, else autopilot.branch) saves the answer and writes it under its question on the branch under the branch lock, or leaves it to the run that holds the lock; `relay spec-approve` sets status and Decided bullet, commits on main as the person, pushes, and undoes the commit when the push fails. Every name (-By or git) is checked in `Get-RelayActor`: one plain line, no quotes or backticks, '<' '>' only as 'Name <mail>'. Values that start with '-' need the colon form (-Decision:-x).
 - Task 3: Hono app with security headers (CSP without inline code), Origin check on every non-GET request (the login too), signed HttpOnly SameSite=Strict session cookie (Secure over HTTPS), failed logins counted before the bcrypt check (10 per address and name in 15 minutes, then 429), proxy header only from `RELAY_BOARD_TRUSTED_PROXY`, role check on every non-GET request. Node 24 runs the server from TypeScript directly (type stripping), so there is no server build. Extra variable `RELAY_BOARD_ORIGIN` (public address for the Origin check). Outside the file list: `board/eslint.config.js`, `board/.gitignore`, `board/package-lock.json`.
+- Task 4: `StateService` runs `state -Json` every RELAY_BOARD_REFRESH seconds, on `refresh()` (a call during a read makes it read once more) and on changes of relay's state files in `.relay/` (allowlist: STOP, queue, gates, approvals, answers, locks; logs are left out) or under `.git/refs/`, debounced 1 s; relay's `generated` field does not count as a change; error notes mask credentials in URLs. SSE sends the newest state per client (no unbounded queue) and a ping every 25 s. Outside the file list: `src/server/relay.ts` (RelayRunner, shared with the actions: short calls one at a time, no shell; the long `queue run` of task 5 runs beside them on purpose, it holds relay's own lock) and `src/server/main.ts` (wiring).

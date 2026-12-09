@@ -1,0 +1,37 @@
+// Stand-in for relay in the board's tests (RELAY_CMD = node relay-stub.mjs).
+// "state -Json" prints the file named by RELAY_STUB_STATE; a file containing
+// FAIL makes it exit 1. Every call appends its arguments as one JSON line to
+// RELAY_STUB_CALLS, and the most calls ever running at once go to
+// RELAY_STUB_MAX (to prove that the board never runs two at a time).
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const running = process.env.RELAY_STUB_RUNNING;
+const marker = running ? join(running, String(process.pid)) : null;
+if (marker) {
+  mkdirSync(running, { recursive: true });
+  writeFileSync(marker, '');
+  const now = readdirSync(running).length;
+  const maxFile = process.env.RELAY_STUB_MAX;
+  const max = maxFile && existsSync(maxFile) ? Number(readFileSync(maxFile, 'utf8')) : 0;
+  if (maxFile && now > max) writeFileSync(maxFile, String(now));
+}
+if (process.env.RELAY_STUB_CALLS) appendFileSync(process.env.RELAY_STUB_CALLS, JSON.stringify(args) + '\n');
+
+const delay = Number(process.env.RELAY_STUB_DELAY_MS ?? '0');
+if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+if (marker) rmSync(marker, { force: true });
+
+if (args[0] === 'state') {
+  const text = readFileSync(process.env.RELAY_STUB_STATE, 'utf8');
+  if (text.includes('FAIL')) {
+    process.stderr.write('stub: relay state failed\n');
+    process.exit(1);
+  }
+  process.stdout.write(text);
+  process.exit(0);
+}
+// Other commands: exit code from RELAY_STUB_EXIT, a few lines of output.
+process.stdout.write(`stub ran: ${args.join(' ')}\nline 2\n`);
+process.exit(Number(process.env.RELAY_STUB_EXIT ?? '0'));
