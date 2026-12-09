@@ -304,6 +304,39 @@ try {
     $out = (& $relay check 003 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match 'WARN\s+template text or <placeholder> left in the spec: line 7, line 12') "check: template leftovers reported ($out)"
     Remove-Item $leftSpec
+
+    # Open questions: decided lines, recommendations, required sections.
+    $qSpec = Join-Path $repo 'docs/specs/010-questions.md'
+    $qHead = "# 010 - Questions`n`n**Status:** STATUS`n`n## Tasks`n`n### [ ] Task 1 - One`n`n- **Files:** ``a.txt`` (create)`n- **Do:** it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Open questions`n`n"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'draft') + "- **Decided (2026-12-09):** use the cache.`n- **Which port?** Unclear.`n  More text.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'WARN\s+1 open question\(s\) without a decision: line 18') "check: one undecided question ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved') + "- **Decided (2026-12-09):** use the cache.`n- **Which port?** Recommendation: 8080.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'WARN\s+\d+ open question' -and $out -match 'info\s+1 open question\(s\) decided by their recommendation') "check: approved spec, question with a recommendation ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved') + "- **Decided:** all questions with their recommendation.`n- **Which port?** Unclear.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question') "check: 'all with their recommendation' settles every question ($out)"
+    $configPath = Join-Path $repo 'relay.config.json'
+    $savedConfig = Read-Text $configPath
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName spec -NotePropertyValue ([pscustomobject]@{ requiredSections = @('Privacy'); decidedMarkers = @('Decided', 'Entschieden'); recommendationMarkers = @('Recommendation', 'Empfehlung') }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'draft') + "- **Entschieden (9.12.):** Port 8080.`n", $utf8)
+    $out = (& $relay check 010 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'FAIL\s+missing section ## Privacy') "check: required section missing ($out)"
+    Check ($out -notmatch 'open question') "check: German decided marker from the config ($out)"
+    [System.IO.File]::WriteAllText($qSpec, ($qHead -creplace 'STATUS', 'approved'), $utf8)
+    $msg = Get-ThrownMessage { & $relay autopilot 010 -DryRun }
+    Check ($msg -like '*has problems*') "autopilot refuses a spec without a required section ($msg)"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+    Remove-Item $qSpec
+    # The template's example question is a placeholder, not an open question.
+    $tplCopy = Join-Path $repo 'docs/specs/011-template.md'
+    Copy-Item (Join-Path $repo 'docs/specs/_TEMPLATE.md') $tplCopy
+    $out = (& $relay check 011 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -notmatch 'open question' -and $out -match 'template text or <placeholder>') "check: template question counts as a placeholder ($out)"
+    Remove-Item $tplCopy
     $msg = Get-ThrownMessage { & $relay run 002 }
     Check ($msg -like '*has problems*') 'run refuses a broken spec'
     Remove-Item $badSpec
@@ -383,11 +416,35 @@ try {
     Invoke-Git commit -q -m 'autopilot specs' | Out-Null
     Invoke-Git push -q | Out-Null
     $mainBefore = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+    # The bare origin keeps a reflog, so each push to a branch can be counted.
+    Invoke-Git -C $origin config core.logAllRefUpdates true | Out-Null
+
+    # Lock: a second run on the same branch stops; dry runs only report it.
+    $lockFile = Join-Path $repo '.relay/autopilot-autopilot.lock'
+    New-Item -ItemType Directory -Path (Split-Path $lockFile -Parent) -Force | Out-Null
+    $out = (& $relay autopilot '004' -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'No other run holds the lock' -and -not (Test-Path $lockFile)) "autopilot -DryRun takes no lock ($out)"
+    Check ($out -match 'Push: spec') 'autopilot -DryRun names the push mode'
+    $ownLock = '{"pid":' + $PID + ',"branch":"autopilot","started":"2026-12-09T06:00:00+01:00","host":"' + [Environment]::MachineName + '"}'
+    [System.IO.File]::WriteAllText($lockFile, $ownLock, $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay autopilot '004' -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match "holds the lock on autopilot.*pid $PID") "autopilot -DryRun reports a held lock ($out)"
+    $msg = Get-ThrownMessage { & $relay autopilot '004' }
+    Check ($msg -like '*Another autopilot run is active on autopilot*') "autopilot stops while another run holds the lock ($msg)"
+    Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot: no agent while the lock is held'
+    Check ((Read-Text $lockFile) -eq $ownLock) 'autopilot: a held lock is left alone'
+    # A lock whose process is gone is replaced; the run goes on.
+    [System.IO.File]::WriteAllText($lockFile, ($ownLock -replace '"pid":\d+', '"pid":2147483000'), $utf8)
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $env:RELAY_STUB_GH = 'ok'
-    $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    $out = (& $relay autopilot '004,005' 6>&1 3>&1 | ForEach-Object { "$_" }) -join "`n"
     $env:RELAY_STUB_GH = ''
+    Check ($out -match 'stale autopilot lock') "autopilot replaces a stale lock ($out)"
+    Check (-not (Test-Path $lockFile)) 'autopilot: lock removed after the run'
+    $pushes = @(Invoke-Git -C $origin reflog show --format=%H refs/heads/autopilot).Count
+    Check ($pushes -eq 2) "autopilot push spec: one push per spec ($pushes)"
     Invoke-Git fetch -q origin | Out-Null
     $mainAfter = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
     Check ($mainAfter -eq $mainBefore) 'autopilot: main on the remote unchanged'
@@ -410,11 +467,22 @@ try {
     Check ($apQuestions -match '004-t2: listed file not changed: auto2\.txt') 'autopilot: QUESTIONS.md lists an untouched file'
     Check (@($agentLines | Where-Object { $_ -like 'gh|pr create|*--draft*--head autopilot*' }).Count -ge 1) 'autopilot: draft pull request created'
     Check (-not (Test-Path (Join-Path $tmp 'demo-004-t1'))) 'autopilot: task worktree removed after shipping'
+    $prBody = Read-Text ($env:RELAY_STUB_LOG + '.body')
+    Check ($prBody -match '<!-- relay:spec 004 -->' -and $prBody -match '## 004 - Auto' -and $prBody -match '- 2\. Second auto step') "autopilot: PR section for spec 004 with its tasks ($prBody)"
+    Check ($prBody -match '(?s)Try it:\s+- look at it' -and $prBody -match '(?s)Left for you:.*- 004-t2: listed file not changed') 'autopilot: PR section lists manual checks and questions'
+    Check ($prBody -match '<!-- relay:spec 005 -->' -and $prBody -match '## 005 - Next') 'autopilot: PR section for spec 005'
+    $prFile = (Invoke-Git show origin/autopilot:docs/autopilot/PULL_REQUEST.md) -join "`n"
+    Check ($prFile -match '## 004 - Auto' -and $prFile -match '## 005 - Next') 'autopilot: PULL_REQUEST.md on the branch has the spec sections'
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
-    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_PR_COUNT = '1'
+    $humanBody = Join-Path $tmp 'pr-body.md'
+    [System.IO.File]::WriteAllText($humanBody, "Notes from the human.`n`n" + $prBody + "`nMore from the human.`n", $utf8)
+    $env:RELAY_STUB_GH = 'ok'; $env:RELAY_STUB_PR_COUNT = '1'; $env:RELAY_STUB_PR_BODY = $humanBody
     $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
-    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_PR_COUNT = ''
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_PR_COUNT = ''; $env:RELAY_STUB_PR_BODY = ''
+    $prBody2 = Read-Text ($env:RELAY_STUB_LOG + '.body')
+    Check ($prBody2 -match 'Notes from the human' -and $prBody2 -match 'More from the human') "autopilot: human text in the PR body kept ($prBody2)"
+    Check (([regex]::Matches($prBody2, '<!-- relay:spec 004 -->')).Count -eq 1 -and $prBody2 -match '## 005 - Next') 'autopilot: spec sections replaced, not duplicated'
     $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
     Check (@($agentLines | Where-Object { $_ -like 'copilot|*' -or $_ -like 'claude|*' }).Count -eq 0) 'autopilot: a second run starts no agent'
     Check ($out -match 'all tasks done') 'autopilot: a second run reports all tasks done'
@@ -444,6 +512,39 @@ try {
     Invoke-Git fetch -q origin | Out-Null
     $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
     Check ($apQuestions -match '007-t1: stopped') 'autopilot: stop recorded in QUESTIONS.md'
+    Check (-not (Test-Path $lockFile)) 'autopilot: lock removed after a stop'
+
+    # Push modes task and end, each on its own branch (specs 004 and 005: 3 tasks).
+    $configPath = Join-Path $repo 'relay.config.json'
+    $savedConfig = Read-Text $configPath
+    foreach ($mode in @('task', 'end', 'sometimes')) {
+        $config = $savedConfig | ConvertFrom-Json
+        $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue $mode -Force
+        [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+        if ($mode -eq 'sometimes') {
+            $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+            $msg = Get-ThrownMessage { & $relay autopilot '004' -Branch 'ap-bad' }
+            Check ($msg -like '*task, spec, end*') "autopilot refuses an unknown push mode ($msg)"
+            Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot: no agent with an unknown push mode'
+            continue
+        }
+        & $relay autopilot '004,005' -Branch "ap-$mode" | Out-Null
+        $pushes = @(Invoke-Git -C $origin reflog show --format=%H "refs/heads/ap-$mode").Count
+        $expected = 3; if ($mode -eq 'end') { $expected = 1 }
+        Check ($pushes -eq $expected) "autopilot push ${mode}: $expected push(es) ($pushes)"
+    }
+    # push end: a run that stops still pushes the tasks finished before.
+    $config = $savedConfig | ConvertFrom-Json
+    $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue 'end' -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $env:RELAY_STUB_CHANGES_SPEC = '007'
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $psExe -NoProfile -File $relay autopilot '005,007' -Branch 'ap-endstop' 2>&1 | Out-Null } finally { $ErrorActionPreference = $oldEap }
+    $env:RELAY_STUB_CHANGES_SPEC = ''
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/ap-endstop) -join "`n"
+    Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- provider grok ---------------------------------------------------------------
     Write-Host ''

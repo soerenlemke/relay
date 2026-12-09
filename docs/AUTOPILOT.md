@@ -8,11 +8,12 @@ whole result in one draft pull request to `main`.
 ```powershell
 .\scripts\relay.ps1 autopilot 004,007 -Branch mvp -DryRun   # what would run
 .\scripts\relay.ps1 autopilot 004,007 -Branch mvp
+.\scripts\relay.ps1 autopilot 009 -Branch mvp -Wait   # starts when the run above is done
 ```
 
 The command grew out of manual runs in a real project (a TypeScript web app,
-about 90 tasks in one evening and two night runs, December 2026); the lessons
-are at the end of this page.
+about 150 tasks over five days and nights, December 2026); the lessons are at
+the end of this page.
 
 ## When to use it
 
@@ -26,6 +27,9 @@ Do not use it for a spec you have not read. It never touches `main`.
 ## What it does
 
 1. Checks every spec (`relay check`) and refuses specs that are not approved.
+   Takes a lock for the integration branch (`.relay/autopilot-<branch>.lock`)
+   and stops when another run holds it; with `-Wait` it waits until the other
+   run is done (see [Running it without you](#running-it-without-you)).
 2. Checks out the integration branch in a worktree next to the repository
    (`../<repo>-<branch>`), creates it from `main` if needed and merges the
    latest `main` into it. A merge conflict stops the run.
@@ -38,12 +42,19 @@ Do not use it for a spec you have not read. It never touches `main`.
    - the review agent, non-interactive, ending with `Verdict: ship` or
      `Verdict: changes` plus "Feedback for the build agent",
    - up to `autopilot.maxRounds` feedback rounds, then
-   - commit, fast-forward and push of the integration branch, worktree removed.
+   - commit and fast-forward of the integration branch, worktree removed.
+   The branch is pushed after every spec (or every task, or once at the end,
+   see `push` below), and always before the run stops.
 4. Writes `docs/autopilot/LOG.md` (one line per task) and
    `docs/autopilot/QUESTIONS.md` (open manual checks, listed files that were
    not changed, stopped tasks) on the integration branch.
 5. Creates or updates a draft pull request integration branch -> `main`
-   (without a logged-in GitHub CLI it prints the compare link).
+   (without a logged-in GitHub CLI it prints the compare link). The body has
+   a summary (log and questions) and one section per finished spec: its tasks,
+   "Try it" with the spec's `(manual)` checks, and "Left for you" with its
+   questions. The sections sit between `<!-- relay:... -->` markers; text you
+   add around them stays. The same text is in `PULL_REQUEST.md` in the log
+   folder on the branch.
 
 A task that is still not good after the last round, or a review without a
 verdict twice, stops the whole run with exit code 1. Its worktree stays, and
@@ -57,11 +68,17 @@ continues with the first unticked task on the integration branch.
   "branch": "autopilot",
   "maxRounds": 2,
   "logDir": "docs/autopilot",
-  "maxTurns": 200
+  "maxTurns": 200,
+  "push": "spec",
+  "staleLockHours": 24
 }
 ```
 
 `-Branch` overrides `branch`. `maxTurns` limits Claude Code sessions.
+`push`: `spec` (default) pushes after the last task of each spec, `task` after
+every task, `end` once when the run ends. Each push to a branch with an open
+pull request starts your CI, see [CI minutes](#ci-minutes).
+`staleLockHours`: a lock from another machine older than this is replaced.
 Check commands are split on spaces; use a script for anything with quotes or
 pipes.
 
@@ -89,6 +106,46 @@ powershell -NoProfile -File C:\dev\my-repo\scripts\relay.ps1 autopilot 004,007 -
 
 A Claude Code scheduled task can call the same command. Do not push to the
 integration branch yourself while a run is active.
+
+To queue runs, give each scheduler entry `-Wait`: a run that finds the lock of
+another run on the same branch checks again every minute and starts when it is
+gone. Without `-Wait` it stops with exit code 1. A lock whose process no
+longer runs is replaced with a warning. Do not rely on "no commit for a while"
+to decide that a run is finished: a long task can be silent for an hour.
+
+## CI minutes
+
+On a private repository every push to a branch with an open pull request runs
+your whole CI. With one push per task and a 10-minute CI, a few nights use up
+a month of included minutes. Ways to spend less:
+
+- keep `push: spec` (or use `end`);
+- skip CI for commits that touch only the autopilot log, and cancel older runs
+  when a newer push arrives:
+
+```yaml
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/autopilot/**"
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+```
+
+- the run checks every task itself (format check, lint, tests); one green CI
+  run on the newest commit before you merge is what counts.
+
+When the minutes or the spending limit are used up, GitHub does not start the
+jobs and shows them as failed ("The job was not started because ... spending
+limit"). That is no failure of the code. Raise the limit for one run, or
+re-run CI on the newest commit later.
+
+## Usage limits
+
+If the agent provider's usage limit stops a run half way, run the same
+command again when the limit has reset. It continues with the first unticked
+task on the integration branch; finished tasks are already committed.
 
 ## Rules the agents follow
 
@@ -119,3 +176,18 @@ implementation notes. `(manual)` acceptance items stay open and end up in
   successive commits cancel older runs. Only the newest commit counts.
 - **Models per task.** Hard tasks went to a strong model; a task can say so
   with `- **Model:** strong`.
+- **Two runs on one branch.** A run was started because the previous one had
+  not committed for an hour; it was in the middle of a long task. Now the lock
+  prevents that.
+- **CI minutes run out.** A push per task used a month of minutes in three
+  days. Now the default is one push per spec.
+- **Decide questions in batches.** Research gives every open question a
+  recommendation; the human accepts them in one line, and `relay check` no
+  longer warns about decided ones.
+- **Required sections.** A spec from another session lacked the project's
+  privacy section; `spec.requiredSections` catches that.
+- **The pull request is the test guide.** One section per spec with what to
+  try saved the human from reading the specs again.
+- **Network in the sandbox.** Import scripts could not reach their data
+  sources while building; they were tested with fixtures and the real run
+  became a manual step.

@@ -43,7 +43,14 @@ End with a walkthrough for the human reviewer:
     later;
   - another file must change: change it only if the acceptance criteria
     cannot be met otherwise, keep the change minimal and cover it with a test.
+  - an open question without a decision in an approved spec: follow its
+    recommendation.
   Explain each case in the spec's implementation notes and under **Decisions**
   in your final message.
+- Tests never call real network services: use fixtures, fakes or stubs.
+- A script that must fetch data from the network (an import, a download) is
+  tested with small fixtures. If the real run cannot reach its source from
+  where you work, list it as a `(manual)` step with the exact command, and
+  leave generated data files empty or minimal as the spec says.
 - When the human pastes review feedback, apply exactly that feedback, rerun
   the Format, Lint and Test commands, and give a short walkthrough again.

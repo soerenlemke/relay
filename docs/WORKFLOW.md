@@ -17,8 +17,16 @@ Which tool and model runs each role is set in `relay.config.json`.
 .\scripts\relay.ps1 research "I want to add X. Research how it fits the code."
 ```
 
-The research agent writes a research note and a spec. Read the spec, resolve
-the open questions, set `**Status:** approved`, then commit and push:
+The research agent writes a research note and a spec. Read the spec, decide
+the open questions, set `**Status:** approved`, then commit and push.
+
+Every open question comes with a recommendation. To accept them all, add a
+first bullet `- **Decided (<date>):** all with their recommendation` to the
+section; name the exceptions in the same line or decide them one by one with a
+`**Decided:**` bullet. In an approved spec, a question without a decision is
+built with its recommendation, and `relay check` lists it as `info`. Several
+specs can be decided in one sitting this way, e.g. in the morning after an
+unattended research run.
 
 ```powershell
 git add docs; git commit -m "spec: NNN ..."; git push

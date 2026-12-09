@@ -43,6 +43,12 @@
     "branch": "autopilot",
     "maxRounds": 2,
     "logDir": "docs/autopilot",
-    "maxTurns": 200
+    "maxTurns": 200,
+    "push": "spec"
+  },
+  "spec": {
+    "requiredSections": [],
+    "decidedMarkers": ["Decided"],
+    "recommendationMarkers": ["Recommendation"]
   }
 }
