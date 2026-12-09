@@ -383,11 +383,35 @@ try {
     Invoke-Git commit -q -m 'autopilot specs' | Out-Null
     Invoke-Git push -q | Out-Null
     $mainBefore = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
+    # The bare origin keeps a reflog, so each push to a branch can be counted.
+    Invoke-Git -C $origin config core.logAllRefUpdates true | Out-Null
+
+    # Lock: a second run on the same branch stops; dry runs only report it.
+    $lockFile = Join-Path $repo '.relay/autopilot-autopilot.lock'
+    New-Item -ItemType Directory -Path (Split-Path $lockFile -Parent) -Force | Out-Null
+    $out = (& $relay autopilot '004' -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'No other run holds the lock' -and -not (Test-Path $lockFile)) "autopilot -DryRun takes no lock ($out)"
+    Check ($out -match 'Push: spec') 'autopilot -DryRun names the push mode'
+    $ownLock = '{"pid":' + $PID + ',"branch":"autopilot","started":"2026-12-09T06:00:00+01:00","host":"' + [Environment]::MachineName + '"}'
+    [System.IO.File]::WriteAllText($lockFile, $ownLock, $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay autopilot '004' -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match "holds the lock on autopilot.*pid $PID") "autopilot -DryRun reports a held lock ($out)"
+    $msg = Get-ThrownMessage { & $relay autopilot '004' }
+    Check ($msg -like '*Another autopilot run is active on autopilot*') "autopilot stops while another run holds the lock ($msg)"
+    Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot: no agent while the lock is held'
+    Check ((Read-Text $lockFile) -eq $ownLock) 'autopilot: a held lock is left alone'
+    # A lock whose process is gone is replaced; the run goes on.
+    [System.IO.File]::WriteAllText($lockFile, ($ownLock -replace '"pid":\d+', '"pid":2147483000'), $utf8)
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $env:RELAY_STUB_GH = 'ok'
-    $out = (& $relay autopilot '004,005' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    $out = (& $relay autopilot '004,005' 6>&1 3>&1 | ForEach-Object { "$_" }) -join "`n"
     $env:RELAY_STUB_GH = ''
+    Check ($out -match 'stale autopilot lock') "autopilot replaces a stale lock ($out)"
+    Check (-not (Test-Path $lockFile)) 'autopilot: lock removed after the run'
+    $pushes = @(Invoke-Git -C $origin reflog show --format=%H refs/heads/autopilot).Count
+    Check ($pushes -eq 2) "autopilot push spec: one push per spec ($pushes)"
     Invoke-Git fetch -q origin | Out-Null
     $mainAfter = (Invoke-Git rev-parse origin/main | Select-Object -First 1).Trim()
     Check ($mainAfter -eq $mainBefore) 'autopilot: main on the remote unchanged'
@@ -444,6 +468,39 @@ try {
     Invoke-Git fetch -q origin | Out-Null
     $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
     Check ($apQuestions -match '007-t1: stopped') 'autopilot: stop recorded in QUESTIONS.md'
+    Check (-not (Test-Path $lockFile)) 'autopilot: lock removed after a stop'
+
+    # Push modes task and end, each on its own branch (specs 004 and 005: 3 tasks).
+    $configPath = Join-Path $repo 'relay.config.json'
+    $savedConfig = Read-Text $configPath
+    foreach ($mode in @('task', 'end', 'sometimes')) {
+        $config = $savedConfig | ConvertFrom-Json
+        $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue $mode -Force
+        [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+        if ($mode -eq 'sometimes') {
+            $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+            $msg = Get-ThrownMessage { & $relay autopilot '004' -Branch 'ap-bad' }
+            Check ($msg -like '*task, spec, end*') "autopilot refuses an unknown push mode ($msg)"
+            Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot: no agent with an unknown push mode'
+            continue
+        }
+        & $relay autopilot '004,005' -Branch "ap-$mode" | Out-Null
+        $pushes = @(Invoke-Git -C $origin reflog show --format=%H "refs/heads/ap-$mode").Count
+        $expected = 3; if ($mode -eq 'end') { $expected = 1 }
+        Check ($pushes -eq $expected) "autopilot push ${mode}: $expected push(es) ($pushes)"
+    }
+    # push end: a run that stops still pushes the tasks finished before.
+    $config = $savedConfig | ConvertFrom-Json
+    $config.autopilot | Add-Member -NotePropertyName push -NotePropertyValue 'end' -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $env:RELAY_STUB_CHANGES_SPEC = '007'
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $psExe -NoProfile -File $relay autopilot '005,007' -Branch 'ap-endstop' 2>&1 | Out-Null } finally { $ErrorActionPreference = $oldEap }
+    $env:RELAY_STUB_CHANGES_SPEC = ''
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/ap-endstop) -join "`n"
+    Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- provider grok ---------------------------------------------------------------
     Write-Host ''

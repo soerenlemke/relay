@@ -51,8 +51,10 @@ if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
 
 # One-shot review in autopilot: answer with a verdict line.
 # RELAY_STUB_VERDICT=changes asks for changes, =none gives no verdict.
+# RELAY_STUB_CHANGES_SPEC=007 asks for changes only when the prompt names that spec.
 if ($oneShot -and $role -eq 'review' -and $prompt -match 'Verdict: ship') {
-    if ($env:RELAY_STUB_VERDICT -eq 'changes') { Write-Output "Findings.`nVerdict: changes`n`n## Feedback for the build agent`n`nFix the stub." }
+    $changesHere = $env:RELAY_STUB_CHANGES_SPEC -and $prompt -match ('specs/' + $env:RELAY_STUB_CHANGES_SPEC + '-')
+    if ($env:RELAY_STUB_VERDICT -eq 'changes' -or $changesHere) { Write-Output "Findings.`nVerdict: changes`n`n## Feedback for the build agent`n`nFix the stub." }
     elseif ($env:RELAY_STUB_VERDICT -ne 'none') { Write-Output "Looks good.`nVerdict: ship" }
     exit 0
 }

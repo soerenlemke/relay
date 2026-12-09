@@ -18,7 +18,7 @@
 #   .\scripts\relay.ps1 retro                            improve the agent setup (skills)
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
 #   .\scripts\relay.ps1 check 001                          check a spec before building
-#   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun]   unattended run (docs/AUTOPILOT.md)
+#   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
 #   add -Log to any agent command to log tool calls and skills for that run
 #
 # Configuration lives in relay.config.json at the repository root.
@@ -42,7 +42,9 @@ param(
     [int]$Last = 10,
     # For 'autopilot': the integration branch (default from the config) and a dry run.
     [string]$Branch = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    # For 'autopilot': wait for another run on the same branch instead of stopping.
+    [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
 
@@ -74,12 +76,18 @@ $script:shipDone = $false
 $maxRounds = 3
 if ($config.run -and $config.run.maxRounds) { $maxRounds = [int]$config.run.maxRounds }
 # Autopilot: unattended runs on an integration branch (docs/AUTOPILOT.md).
-$autopilot = @{ branch = 'autopilot'; maxRounds = 2; logDir = 'docs/autopilot'; maxTurns = 200 }
+# push: when the integration branch goes to the remote (task, spec or end).
+$autopilot = @{ branch = 'autopilot'; maxRounds = 2; logDir = 'docs/autopilot'; maxTurns = 200; push = 'spec'; staleLockHours = 24 }
 if ($config.autopilot) {
-    foreach ($key in @('branch', 'maxRounds', 'logDir', 'maxTurns')) {
+    foreach ($key in @('branch', 'maxRounds', 'logDir', 'maxTurns', 'push', 'staleLockHours')) {
         if ($config.autopilot.$key) { $autopilot[$key] = $config.autopilot.$key }
     }
 }
+# Seconds between lock checks with -Wait; the smoke test sets it lower.
+$lockPollSeconds = 60
+if ($env:RELAY_LOCK_POLL_SECONDS) { $lockPollSeconds = [int]$env:RELAY_LOCK_POLL_SECONDS }
+# True while the integration branch has commits that are not pushed yet.
+$script:pendingPush = $false
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
 
@@ -750,6 +758,15 @@ function Invoke-RelayStatus {
         }
     }
     if (-not $found) { Write-Host "  none" }
+
+    $locks = @(Get-ChildItem (Join-Path $root '.relay') -Filter 'autopilot-*.lock' -ErrorAction SilentlyContinue)
+    foreach ($file in $locks) {
+        $lock = Read-AutopilotLock $file.FullName
+        if (Test-AutopilotLockActive $lock) {
+            Write-Host ""
+            Write-Host "Autopilot running on $($lock.branch) since $($lock.started) (pid $($lock.pid))."
+        }
+    }
 }
 
 # Checks what relay needs (FAIL) and what is optional (WARN). Returns $true
@@ -1150,8 +1167,68 @@ function Initialize-Integration([string]$branch) {
         Invoke-Quiet 'git' @('-C', $dir, 'merge', '--abort') | Out-Null
         throw "Merging $mainBranch into $branch failed (conflict?). Resolve it in $dir, push, then run autopilot again."
     }
-    Invoke-GitChecked @('-C', $dir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
+    # The first push of the run happens with the first finished task or spec
+    # (autopilot.push), so a run without changes does not start CI.
+    $script:pendingPush = $true
     return $dir
+}
+
+# Pushes the integration branch if it has unpushed commits.
+function Push-Integration([string]$intDir, [string]$branch) {
+    if (-not $script:pendingPush) { return }
+    Invoke-GitChecked @('-C', $intDir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
+    $script:pendingPush = $false
+}
+
+# One lock file per integration branch in .relay/, so a second autopilot run
+# (a second scheduler entry, a manual start) cannot work on the same branch.
+function Get-AutopilotLockPath([string]$branch) {
+    return Join-Path (Join-Path $root '.relay') ("autopilot-" + ($branch -replace '[\\/]', '-') + ".lock")
+}
+
+# Returns the lock as an object, $null without a lock file.
+function Read-AutopilotLock([string]$path) {
+    if (-not (Test-Path $path)) { return $null }
+    try { return (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { return [pscustomobject]@{ pid = 0; branch = ''; started = ''; host = '' } }
+}
+
+# A lock is active while its process runs on this host. A lock from another
+# host counts as active until autopilot.staleLockHours have passed.
+function Test-AutopilotLockActive($lock) {
+    if (-not $lock) { return $false }
+    if ([string]$lock.host -eq [Environment]::MachineName) {
+        if ([int]$lock.pid -le 0) { return $false }
+        return [bool](Get-Process -Id ([int]$lock.pid) -ErrorAction SilentlyContinue)
+    }
+    $started = [datetime]::MinValue
+    if (-not [datetime]::TryParse([string]$lock.started, [ref]$started)) { return $false }
+    return ((Get-Date) - $started).TotalHours -lt [double]$autopilot.staleLockHours
+}
+
+# Takes the lock for a branch or stops (exit code 1). With -Wait it checks
+# again every $lockPollSeconds until the other run is gone.
+function Enter-AutopilotLock([string]$branch, [bool]$wait) {
+    $path = Get-AutopilotLockPath $branch
+    $folder = Split-Path $path -Parent
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    while ($true) {
+        $lock = Read-AutopilotLock $path
+        if (Test-AutopilotLockActive $lock) {
+            $msg = "Another autopilot run is active on $branch since $($lock.started) (pid $($lock.pid)). Wait for it or remove $path if it is stale."
+            if (-not $wait) { throw $msg }
+            Write-Host "$msg Waiting ($lockPollSeconds s)..."
+            Start-Sleep -Seconds $lockPollSeconds
+            continue
+        }
+        if ($lock) {
+            Write-Warning "Replacing a stale autopilot lock: pid $($lock.pid), started $($lock.started) ($path)."
+            Remove-Item -Force $path
+        }
+        $json = [pscustomobject]@{ pid = $PID; branch = $branch; started = (Get-Date).ToString('o'); host = [Environment]::MachineName } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($path, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+        return $path
+    }
 }
 
 # Records why a task stopped, commits that note on the integration branch
@@ -1160,7 +1237,9 @@ function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]
     Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree"
     Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec stopped") | Out-Null
-    Invoke-GitChecked @('-C', $intDir, 'push', '-q', 'origin', $branch) | Out-Null
+    # Whatever the push mode: the tasks finished before the stop reach the remote.
+    $script:pendingPush = $true
+    Push-Integration $intDir $branch
     Update-AutopilotPr $branch $intDir
     throw "Autopilot stopped at task $task of spec ${spec}: $reason. See $($autopilot.logDir)/QUESTIONS.md on $branch."
 }
@@ -1251,7 +1330,8 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     Invoke-GitChecked @('-C', $worktree, 'commit', '-q', '-m', $message) | Out-Null
     Invoke-GitChecked @('-C', $worktree, 'rebase', '-q', $branch) | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'merge', '-q', '--ff-only', $taskBranch) | Out-Null
-    Invoke-GitChecked @('-C', $intDir, 'push', '-q', 'origin', $branch) | Out-Null
+    $script:pendingPush = $true
+    if ($autopilot.push -eq 'task') { Push-Integration $intDir $branch }
     Invoke-GitChecked @('-C', $root, 'worktree', 'remove', '--force', $worktree) | Out-Null
     Invoke-GitChecked @('-C', $root, 'branch', '-q', '-D', $taskBranch) | Out-Null
     Write-Host "[$spec-t$task] shipped to $branch"
@@ -1285,9 +1365,12 @@ function Update-AutopilotPr([string]$branch, [string]$intDir) {
     } finally { Remove-Item -Force $bodyFile -ErrorAction SilentlyContinue }
 }
 
-function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRun) {
+function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRun, [bool]$wait) {
     $specs = @($target -split '[,\s]+' | Where-Object { $_ })
     if ($specs.Count -eq 0) { throw "Name at least one spec, e.g.: relay autopilot 004,007" }
+    if (@('task', 'spec', 'end') -notcontains [string]$autopilot.push) {
+        throw "autopilot.push in relay.config.json must be one of task, spec, end (is '$($autopilot.push)')."
+    }
     $branch = [string]$autopilot.branch
     if ($branchArg) { $branch = $branchArg }
     if ($branch -eq $mainBranch -or $branch.StartsWith("$mainBranch/")) {
@@ -1309,24 +1392,44 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
                 Write-Host "  $spec task $($m.Matches[0].Groups[1].Value): $($m.Matches[0].Groups[2].Value.Trim())"
             }
         }
-        Write-Host "Per task: build, checks, review, up to $($autopilot.maxRounds) feedback round(s), commit to $branch. Nothing was started."
+        Write-Host "Per task: build, checks, review, up to $($autopilot.maxRounds) feedback round(s), commit to $branch. Push: $($autopilot.push)."
+        $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
+        if (Test-AutopilotLockActive $held) { Write-Host "Another run holds the lock on $branch since $($held.started) (pid $($held.pid))." }
+        else { Write-Host "No other run holds the lock on $branch." }
+        Write-Host "Nothing was started."
         return
     }
 
-    $script:unattended = $true
-    $intDir = Initialize-Integration $branch
-    foreach ($spec in $specs) {
-        $specRel = "docs/specs/$((Get-SpecFile $spec).Name)"
-        while ($true) {
-            $path = Join-Path $intDir $specRel
-            if (-not (Test-Path $path)) { throw "$specRel is missing on $branch. Merge $mainBranch into it first." }
-            $next = Select-String -Path $path -Encoding UTF8 -Pattern '^### \[ \] Task (\d+)' | Select-Object -First 1
-            if (-not $next) { Write-Host "Spec ${spec}: all tasks done on $branch."; break }
-            Invoke-AutopilotTask $spec ([int]$next.Matches[0].Groups[1].Value) $intDir $branch
+    $lockPath = Enter-AutopilotLock $branch $wait
+    try {
+        $script:unattended = $true
+        $intDir = Initialize-Integration $branch
+        foreach ($spec in $specs) {
+            $specRel = "docs/specs/$((Get-SpecFile $spec).Name)"
+            while ($true) {
+                $path = Join-Path $intDir $specRel
+                if (-not (Test-Path $path)) { throw "$specRel is missing on $branch. Merge $mainBranch into it first." }
+                $next = Select-String -Path $path -Encoding UTF8 -Pattern '^### \[ \] Task (\d+)' | Select-Object -First 1
+                if (-not $next) { Write-Host "Spec ${spec}: all tasks done on $branch."; break }
+                Invoke-AutopilotTask $spec ([int]$next.Matches[0].Groups[1].Value) $intDir $branch
+            }
+            if ($autopilot.push -ne 'end') {
+                Push-Integration $intDir $branch
+                Update-AutopilotPr $branch $intDir
+            }
         }
-        Update-AutopilotPr $branch $intDir
+        if ($autopilot.push -eq 'end') {
+            Push-Integration $intDir $branch
+            Update-AutopilotPr $branch $intDir
+        }
+        Write-Host "Autopilot done. Review the pull request $branch -> $mainBranch before merging."
+    } finally {
+        # An unexpected error must not keep finished tasks from the remote.
+        if ($script:pendingPush -and $intDir) {
+            try { Push-Integration $intDir $branch } catch { Write-Warning "Could not push $branch after the error: $_" }
+        }
+        Remove-Item -Force $lockPath -ErrorAction SilentlyContinue
     }
-    Write-Host "Autopilot done. Review the pull request $branch -> $mainBranch before merging."
 }
 
 # ---------------------------------------------------------------------------
@@ -1347,5 +1450,5 @@ switch ($Command) {
     'retro'    { Invoke-RelayRetro }
     'log'      { Invoke-RelayLog $Last }
     'check'    { if (-not (Invoke-RelayCheck $Target)) { exit 1 } }
-    'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) }
+    'autopilot' { Invoke-RelayAutopilot $Target $Branch ([bool]$DryRun) ([bool]$Wait) }
 }

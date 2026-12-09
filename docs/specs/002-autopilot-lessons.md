@@ -1,6 +1,6 @@
 # 002 - Autopilot lessons: lock, fewer pushes, decided questions, test guide
 
-**Status:** draft
+**Status:** approved (2026-12-09, by the maintainer: all open questions decided with their recommendations)
 **Research note:** docs/research/002-autopilot-lessons.md
 
 ## Goal
@@ -36,7 +36,7 @@ gets one section per finished spec that a human can test from.
 
 ## Tasks
 
-### [ ] Task 1 - Lock against a second autopilot run
+### [x] Task 1 - Lock against a second autopilot run
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** Before `Initialize-Integration`, `Invoke-RelayAutopilot` takes a lock
@@ -65,7 +65,7 @@ gets one section per finished spec that a human can test from.
   - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
-### [ ] Task 2 - Push per spec instead of per task
+### [x] Task 2 - Push per spec instead of per task
 
 - **Files:** `scripts/relay.ps1` (modify), `presets/*.json` (modify),
   `tests/smoke.ps1` (modify)
@@ -196,6 +196,7 @@ gets one section per finished spec that a human can test from.
 
 ## Open questions
 
+- **Decided (2026-12-09):** all questions below with their recommendation.
 - **Default push mode?** Recommendation: `spec`. `task` gives the most
   frequent backup but burns CI minutes; `end` loses the visible progress.
 - **`relay approve`?** A command that sets `**Status:** approved (<date>:
@@ -209,3 +210,6 @@ gets one section per finished spec that a human can test from.
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+
+- Task 1: lock in `.relay/autopilot-<branch>.lock`; `RELAY_LOCK_POLL_SECONDS` shortens the `-Wait` interval for tests. `-Wait` itself has no smoke check (it would need a second process).
+- Task 2: `Initialize-Integration` no longer pushes; the first push comes with the first finished spec (or task), so a run without changes starts no CI. A `finally` pushes unpushed commits after an unexpected error. The push count is checked through the reflog of the bare origin (`core.logAllRefUpdates`), which works on Windows without hooks. The agent stub got `RELAY_STUB_CHANGES_SPEC` for a stop in the second spec of a run.
