@@ -51,5 +51,11 @@
     "requiredSections": [],
     "decidedMarkers": ["Decided"],
     "recommendationMarkers": ["Recommendation"]
+  },
+  "dashboard": {
+    "branch": "",
+    "files": [],
+    "lines": 15,
+    "refreshSeconds": 0
   }
 }
