@@ -265,7 +265,7 @@ channel always agree.
   `board/` on Linux.
 - **Tests at:** the CI job; `docker compose config` where Docker is available.
 - **Acceptance:**
-  - [ ] The `board` CI job passes
+  - [x] The `board` CI job passes
   - [ ] (manual) `COMPOSE_PROFILES=board docker compose up -d` with password
         users: login works, the overview shows the repository, `ss -ltn` shows
         the port only on the bind address
