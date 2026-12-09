@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import { fetchMe, shortTime, useLiveState } from './api.ts';
 import { Overview } from './Overview.tsx';
 import { Inbox } from './Inbox.tsx';
+import { Specs } from './Specs.tsx';
+import { SpecDetail } from './SpecDetail.tsx';
 import { waitingCount } from './derive.ts';
 import type { Me } from './types.ts';
 
@@ -16,6 +18,11 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
+/** The part after the tab: "#/specs/051" -> "051". */
+function routeParam(): string {
+  return window.location.hash.replace(/^#\/?/, '').split('/')[1] ?? '';
+}
+
 function tabFromHash(): TabId {
   const id = window.location.hash.replace(/^#\/?/, '').split('/')[0];
   return (TABS.find((t) => t.id === id)?.id ?? 'overview') as TabId;
@@ -25,6 +32,7 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [meError, setMeError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>(tabFromHash());
+  const [param, setParam] = useState(routeParam());
   const { snapshot, connected } = useLiveState();
 
   useEffect(() => {
@@ -35,7 +43,10 @@ export function App() {
       },
       (error: Error) => setMeError(`Could not reach the board server: ${error.message}. Reload the page to try again.`),
     );
-    const onHash = () => setTab(tabFromHash());
+    const onHash = () => {
+      setTab(tabFromHash());
+      setParam(routeParam());
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -98,6 +109,8 @@ export function App() {
           <Overview state={state} me={me} />
         ) : tab === 'inbox' ? (
           <Inbox state={state} me={me} />
+        ) : tab === 'specs' ? (
+          /^\d{3}$/.test(param) ? <SpecDetail state={state} me={me} number={param} /> : <Specs state={state} />
         ) : (
           <p className="sub">This view comes with a later version of the board.</p>
         )}

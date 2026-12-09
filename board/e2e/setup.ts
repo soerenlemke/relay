@@ -1,6 +1,7 @@
 // Shared setup of the end-to-end tests: the board server's environment with
 // the stub relay, the stub's files, and helpers to change the stub state,
 // read the relay calls and log in.
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { baseState } from './fixtures.ts';
+import { baseState, specFiles } from './fixtures.ts';
 
 export const E2E_PORT = 4317;
 export const PASSWORD = 'board-e2e-password';
@@ -19,8 +20,12 @@ const STUB = fileURLToPath(new URL('../src/server/testdata/relay-stub.mjs', impo
 
 /** Environment of the board server: password login, ann maintainer, vic viewer, the stub as relay. */
 export function serverEnv(): Record<string, string> {
-  mkdirSync(join(dir, 'repo', '.relay'), { recursive: true });
-  writeFileSync(STATE_FILE, JSON.stringify(baseState()));
+  // Playwright loads this config in every worker too; only the main process
+  // (which starts the server) prepares the files.
+  if (process.env.TEST_WORKER_INDEX === undefined) {
+    createRepo();
+    writeFileSync(STATE_FILE, JSON.stringify(baseState()));
+  }
   const hash = bcrypt.hashSync(PASSWORD, 4);
   return {
     RELAY_BOARD_AUTH: 'password',
@@ -35,6 +40,19 @@ export function serverEnv(): Record<string, string> {
     RELAY_STUB_CALLS: CALLS_FILE,
     PATH: process.env.PATH ?? '',
   };
+}
+
+/** A git repository with the fixture specs on main (GET /api/spec reads them with git show). */
+function createRepo(): void {
+  const repo = join(dir, 'repo');
+  rmSync(repo, { recursive: true, force: true });
+  mkdirSync(join(repo, '.relay'), { recursive: true });
+  mkdirSync(join(repo, 'docs', 'specs'), { recursive: true });
+  for (const [name, text] of Object.entries(specFiles())) writeFileSync(join(repo, 'docs', 'specs', name), text);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'add', '-A');
+  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'commit', '-q', '-m', 'specs');
 }
 
 /** Puts a state into the stub (base state plus changes) and forgets earlier calls. */

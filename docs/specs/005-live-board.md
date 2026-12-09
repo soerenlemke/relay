@@ -210,7 +210,7 @@ channel always agree.
   - [x] The badge count equals gates plus open questions
   - [x] `npm run test:e2e` passes at 390 and 1366 px
 
-### [ ] Task 8 - Specs: read, decide, approve
+### [x] Task 8 - Specs: read, decide, approve
 
 - **Files:** `board/src/web/Specs.tsx` (create), `board/src/web/SpecDetail.tsx`
   (create), `board/src/server/spec.ts` (create: `GET /api/spec/<NNN>` returns
@@ -225,10 +225,10 @@ channel always agree.
 - **Tests at:** Playwright with stub state and a fixture spec; Vitest for the
   Markdown rendering (a `<script>` in the spec text appears as text).
 - **Acceptance:**
-  - [ ] Approve sends the decision text and spec number
-  - [ ] A spec containing `<script>` shows it as text
-  - [ ] Filter and search narrow the list
-  - [ ] `npm test` and `npm run test:e2e` pass
+  - [x] Approve sends the decision text and spec number
+  - [x] A spec containing `<script>` shows it as text
+  - [x] Filter and search narrow the list
+  - [x] `npm test` and `npm run test:e2e` pass
 
 ### [ ] Task 9 - Results: diffs and test guide
 
@@ -316,3 +316,4 @@ channel always agree.
 - Task 5: `POST /api/actions/<name>` with JSON input (queue-add {specs, branch}, gate-approve/question-accept {specTask}, question-answer {specTask, text}, spec-approve {spec, decision}); checked as in the spec plus no control characters, passed as an argument list in the `-Name:value` form (a value starting with '-' stays a value) with `-By:<logged-in person>`; every action, also a refused or failed one, gets a line in `.relay/board/audit.jsonl` (time, person, action, arguments, result); run-now starts `queue run` in the background and is refused (409) while a run holds a lock. Outside the file list: `src/server/main.ts` (wiring) and `src/server/relay.ts` (a spawn that throws at once now ends as exit code 127).
 - Task 6: React page built by Vite into `board/dist/web`, served by the board only after login (index.html for every page path, files under /assets); four tabs (top on a desktop, bottom under 700 px), live dot with EventSource that also reopens after an error answer (backoff 2 to 30 s; this path has no automated test), overview with state line, brake with confirmation, queue (Run now, Add specs), counts, log lines, CI and pull request. The page has no inline scripts or styles (CSP). Referrer-Policy is now `same-origin`: with `no-referrer` browsers send `Origin: null` on form posts and the board refused its own login form. Outside the file list: `src/web/{types,api,derive}.ts`, `src/web/ui.tsx`, `src/web/derive.test.ts`, `e2e/{setup,fixtures}.ts`, `src/server/{app,main}.ts` (serving the page), `src/server/testdata/relay-stub.mjs` (stop changes the stub state; `actions.test.ts` follows), `tsconfig.json`, `package.json` (scripts, React, Vite, Playwright with exact versions). `PW_CHROMIUM_PATH` points Playwright to an installed Chromium.
 - Task 7: Inbox with waiting gates (files per gate, approve after a confirmation) and open questions, one item per key as relay asks them (accept the recommendation or answer in a text field); a key counts as answered once any of its lines has an answer or relay built it after `notify.answerHours` (documented in board/STATE.md); the Inbox tab shows the count; "Done today" lists approved gates and today's answers with the person. Deviation: no diff link for a gate, because a gated task is not committed and the diff endpoint serves only commits; the Inbox names the kept worktree instead (docs/autopilot/QUESTIONS.md). Outside the file list: `src/web/derive.ts`, `styles.css`, the stub (approve and answer change its state), `board/STATE.md`.
+- Task 8: Specs list with group filter and title search; spec view with live status, tasks and acceptance items, open questions with recommendation and decided state, the full text rendered by markdown-it with `html: false` (new dependency as named, plus @types/markdown-it), and for drafts the decision box (prefilled, editable) with "Approve spec" after a confirmation. `GET /api/spec/<NNN>` reads the spec named in the state from `origin/<main>` (else `<main>`) with git show, no shell, at most 1 MB. markdown-it's table alignment is a style attribute that the CSP drops. Outside the file list: `src/web/markdown.ts`, tests, `src/server/app.ts`, `src/web/App.tsx` (route), `styles.css`, e2e setup and fixtures (a git repository with the fixture specs), the stub (spec-approve changes its state), package files.

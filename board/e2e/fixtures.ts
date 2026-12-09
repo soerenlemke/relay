@@ -47,6 +47,22 @@ export function baseState() {
   };
 }
 
+/** "053", "Reviews <b>bold</b>" -> "053-reviews-b-bold-b" (the spec's file name without .md). */
+export function specName(number: string, name: string): string {
+  return `${number}-${name.toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '')}`;
+}
+
+/** The spec files of the fixture repository (main branch), with some HTML to be shown as text. */
+export function specFiles(): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const s of baseState().specs) {
+    files[`${s.name}.md`] =
+      `# ${s.title}\n\n**Status:** ${s.status}\n\n## Goal\n\nThe goal of ${s.title}. <script>window.specScriptRan = true</script>\n\n` +
+      `## Tasks\n\n${s.tasks.map((t) => `### [${t.done ? 'x' : ' '}] Task ${t.number} - ${t.title}`).join('\n\n')}\n`;
+  }
+  return files;
+}
+
 function spec(number: string, name: string, status: string, group: string, done: number, total: number) {
   const tasks = Array.from({ length: total }, (_, i) => ({
     number: i + 1,
@@ -60,7 +76,7 @@ function spec(number: string, name: string, status: string, group: string, done:
   }));
   return {
     number,
-    name: `${number}-${name.toLowerCase().replace(/[^a-z]+/g, '-')}`,
+    name: specName(number, name),
     title: `${number} - ${name}`,
     status,
     group,
