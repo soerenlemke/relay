@@ -1,6 +1,6 @@
 # 004 - Server mode: queue, human gates, question channel, budgets, run record
 
-**Status:** draft
+**Status:** approved (2026-12-09, by the maintainer by voice: all open questions with their recommendations)
 **Research note:** docs/research/002-autopilot-lessons.md (lessons); this spec adds no new outside research yet, see Open questions
 
 ## Goal
@@ -211,6 +211,7 @@ dashboard shows.
 
 ## Open questions
 
+- **Decided (2026-12-09):** all with their recommendation. Task 7 is superseded by spec 005 Task 10.
 - **Where do answers come from?** Recommendation: a GitHub issue per job (works
   from the phone, keeps a history, needs no extra service) plus an optional
   notify command for push messages (ntfy, mail). Alternative: Slack or

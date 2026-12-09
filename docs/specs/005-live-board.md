@@ -1,6 +1,6 @@
 # 005 - relay board: live, clickable, for teams
 
-**Status:** draft
+**Status:** approved (2026-12-09, by the maintainer by voice: all open questions with their recommendations)
 **Research note:** none yet; decisions from the maintainer on 2026-12-09 (voice): TypeScript, all four action areas in the first version, two roles
 
 ## Goal
@@ -288,6 +288,7 @@ channel always agree.
 
 ## Open questions
 
+- **Decided (2026-12-09):** all with their recommendation.
 - **Build order?** Recommendation: spec 004 Tasks 1 to 6 first (the board's
   actions need queue, gates, stop and the run record), then this spec, then
   spec 004 Task 8 (docs). Spec 004 Task 7 is dropped in favour of Task 10 here.
