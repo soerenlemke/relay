@@ -454,7 +454,7 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($agentName) { $cliArgs = @('--agent', $agentName) + $cliArgs }
         # The review agent only reads and runs checks; everything else may edit files.
         if (-not ($agentName -and $role -eq 'review')) { $cliArgs += @('--permission-mode', 'acceptEdits') }
-        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns) }
+        if ($script:unattended) { $cliArgs += @('--max-turns', [string]$autopilot.maxTurns, '--output-format', 'json') }
         if ($model -and $model -ne 'auto') { $cliArgs += @('--model', $model) }
         $exe = 'claude'
     }
@@ -470,6 +470,8 @@ function Invoke-AgentOnce([string]$role, [string]$workdir, [string]$prompt, [str
         if ($result) { $code = $result.code }
         Stop-AgentLog $agentLog $code
     }
+    # Unattended Claude Code answers as JSON (run record: cost and tokens).
+    if ($result -and $exe -eq 'claude' -and $script:unattended) { $result.output = Read-ClaudeJson ([string]$result.output) }
     return $result
 }
 
@@ -1393,6 +1395,59 @@ function Enter-AutopilotLock([string]$branch, [bool]$wait) {
     }
 }
 
+# One JSON line per task in <logDir>/runs.jsonl on the integration branch:
+# time, builds, rounds, models, gates, result, and cost and tokens where the
+# agent reports them (Claude Code JSON output); others leave them null.
+function Add-RunRecord([string]$dir, [string]$result, [string]$reason = '') {
+    $rec = $script:taskRec
+    if (-not $rec) { return }
+    $end = Get-Date
+    $buildModel = [string]$rec.buildModel
+    if (-not $buildModel) { $buildModel = [string]$config.roles.build.model }
+    $record = [pscustomobject][ordered]@{
+        run = $script:runId; branch = $script:runBranch; spec = $rec.spec; task = $rec.task
+        start = $rec.start.ToString('o'); end = $end.ToString('o'); minutes = [math]::Round(($end - $rec.start).TotalMinutes, 1)
+        builds = $rec.builds; rounds = $rec.rounds
+        models = [pscustomobject][ordered]@{ build = "$($config.roles.build.provider)/$buildModel"; review = "$($config.roles.review.provider)/$($config.roles.review.model)" }
+        gates = @($rec.gates); result = $result; reason = $reason
+        costUsd = $rec.costUsd; inputTokens = $rec.inputTokens; outputTokens = $rec.outputTokens
+    }
+    $folder = Join-Path $dir $autopilot.logDir
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $line = (ConvertTo-Json -InputObject $record -Compress -Depth 5) + "`n"
+    [System.IO.File]::AppendAllText((Join-Path $folder 'runs.jsonl'), $line, (New-Object System.Text.UTF8Encoding $false))
+    # One line per call: a stale record must never be written twice.
+    $script:taskRec = $null
+}
+
+# Claude Code with --output-format json prints one JSON object: the answer in
+# "result", the cost in "total_cost_usd" and token counts in "usage". Returns
+# the answer text and adds cost and tokens to the task and the run; returns
+# the output unchanged when it is not such an object.
+function Read-ClaudeJson([string]$output) {
+    $candidates = @($output) + @(@($output -split "`n") | Where-Object { $_.TrimStart().StartsWith('{') } | Select-Object -Last 1)
+    foreach ($text in $candidates) {
+        if (-not $text -or -not $text.Trim().StartsWith('{')) { continue }
+        try { $obj = $text | ConvertFrom-Json } catch { continue }
+        if ($null -eq $obj.result -and $null -eq $obj.total_cost_usd) { continue }
+        if ($script:taskRec) {
+            if ($null -ne $obj.total_cost_usd) {
+                $script:taskRec.costUsd = [double]$script:taskRec.costUsd + [double]$obj.total_cost_usd
+                $script:runCost += [double]$obj.total_cost_usd
+            }
+            if ($obj.usage) {
+                $in = [long]$obj.usage.input_tokens + [long]$obj.usage.cache_creation_input_tokens + [long]$obj.usage.cache_read_input_tokens
+                $script:taskRec.inputTokens = [long]$script:taskRec.inputTokens + $in
+                $script:taskRec.outputTokens = [long]$script:taskRec.outputTokens + [long]$obj.usage.output_tokens
+            }
+        }
+        # An error object (e.g. max turns) has no result; keep why for review.md.
+        if ($obj.is_error -or $null -eq $obj.result) { return "claude error: $($obj.subtype) $($obj.result)".Trim() }
+        return [string]$obj.result
+    }
+    return $output
+}
+
 # Records why a task stopped, commits that note on the integration branch
 # alone and throws, so the run ends with exit code 1.
 # $line replaces the default QUESTIONS.md line; $code 3 marks a gate (the run
@@ -1400,6 +1455,8 @@ function Enter-AutopilotLock([string]$branch, [bool]$wait) {
 function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch, [string]$worktree, [string]$reason, [string]$line = '', [int]$code = 1) {
     if (-not $line) { $line = "- $spec-t${task}: stopped, $reason. Worktree kept: $worktree" }
     Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
+    $result = 'stopped'; if ($code -eq 3) { $result = 'gate' }
+    Add-RunRecord $intDir $result $reason
     $hint = ''
     if ($code -eq 3) { $hint = " Approve: comment '/relay approve $spec-t$task' or run relay approve $spec-t$task." }
     Send-RelayMessage $branch (($line -replace '^- ', '') + $hint)
@@ -1799,6 +1856,8 @@ function Test-QuestionHold([string]$spec, [string]$intDir, [string]$branch, [int
 # then commit and fast-forward the integration branch.
 function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]$branch) {
     $script:ctxSpec = $spec; $script:ctxTask = $task
+    # The run record of this task (runs.jsonl), filled while it runs.
+    $script:taskRec = @{ spec = $spec; task = $task; start = Get-Date; builds = 0; rounds = 0; buildModel = ''; costUsd = $null; inputTokens = $null; outputTokens = $null; gates = @() }
     $specFile = Get-SpecFile $spec
     $worktree = Get-Worktree $spec $task
     $taskBranch = "task/$spec-t$task"
@@ -1825,6 +1884,8 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         }
         $approved = $approvals[$key]
         $builds = [int]$gateInfo.builds; $round = [int]$gateInfo.rounds
+        $script:taskRec.builds = $builds; $script:taskRec.rounds = $round
+        $script:taskRec.gates = @(@($gateInfo.gates) | ForEach-Object { [string]$_.name })
         Write-Host "[$key] gate approved by $($approved.by); shipping the kept worktree"
         # The gate note was committed on the integration branch after this
         # worktree was made; take it in first (the work is not committed yet).
@@ -1839,13 +1900,14 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     $enc = New-Object System.Text.UTF8Encoding $false
     $model = ''
     if (Get-Command Get-TaskModel -ErrorAction SilentlyContinue) { $model = Get-TaskModel $specFile $task }
+    $script:taskRec.buildModel = $model
     $specRel = "docs/specs/$($specFile.Name)"
     $missing = 0
     $needBuild = $true
     if (-not $approved) { $round = 0; $builds = 0 }
     while (-not $approved) {
         if ($needBuild) {
-            $builds++
+            $builds++; $script:taskRec.builds = $builds
             $prompt = "Implement task $task of $specRel. This is an unattended run: nobody can answer questions." + (Get-AnswerPrompt $spec $worktree)
             if (Test-Path $feedbackFile) {
                 $prompt += " First apply the feedback in .relay/feedback.md; the earlier work is already in this worktree (see git diff and git status)."
@@ -1858,7 +1920,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
                 if ($round -ge $autopilot.maxRounds) {
                     Stop-AutopilotTask $spec $task $intDir $branch $worktree "'$($checks.command)' still fails after $round feedback round(s)"
                 }
-                $round++
+                $round++; $script:taskRec.rounds = $round
                 [System.IO.File]::WriteAllText($feedbackFile, "The check '$($checks.command)' failed. Fix it. Last lines of its output:`n`n$($checks.tail)`n", $enc)
                 continue
             }
@@ -1881,7 +1943,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         if ($round -ge $autopilot.maxRounds) {
             Stop-AutopilotTask $spec $task $intDir $branch $worktree "the review still asks for changes after $round feedback round(s)"
         }
-        $round++
+        $round++; $script:taskRec.rounds = $round
         $at = $text.IndexOf('Feedback for the build agent')
         $feedback = $text
         if ($at -ge 0) { $feedback = $text.Substring($at) }
@@ -1906,6 +1968,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
                 builds = $builds; rounds = $round; gates = @($hits)
             }
             Save-RelayMap 'gates.json' $pendingGates
+            $script:taskRec.gates = @($hits | ForEach-Object { [string]$_.name })
             $names = @($hits | ForEach-Object { "$($_.name) ($(@($_.files) -join ', '))" }) -join '; '
             Stop-AutopilotTask $spec $task $intDir $branch $worktree "gate $names" "- ${key}: gate ${names}: waiting for approval" 3
         }
@@ -1918,6 +1981,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     if ($model) { $note += ", model $model" }
     if ($approved) { $note += ", gate $((@($pendingGates[$key].gates) | ForEach-Object { $_.name }) -join ', ') approved by $($approved.by)" }
     Add-AutopilotLine $worktree 'LOG.md' 'Autopilot log' $note
+    Add-RunRecord $worktree 'shipped'
     if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
     Invoke-GitChecked @('-C', $worktree, 'add', '-A') | Out-Null
     Invoke-GitChecked @('-C', $worktree, 'commit', '-q', '-m', $message) | Out-Null
@@ -2080,6 +2144,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     $script:runExit = 0
     $script:runHold = ''
     $script:runTasks = 0; $script:runPushes = 0; $script:runCost = 0.0; $script:runStopKind = ''
+    $script:runId = (Get-Date).ToString('yyyyMMdd-HHmmss'); $script:runBranch = $branch; $script:taskRec = $null
     # The stop switch set before the start: nothing is checked out or pushed.
     $stop = Get-RelayStop
     if ($stop) {
@@ -2422,6 +2487,25 @@ function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
     foreach ($path in @($dashboard.files)) {
         $extra += [pscustomobject]@{ path = [string]$path; lines = (Get-TailLines (Get-GitText $logRef ([string]$path)) $count) }
     }
+    # Run record: the last runs with their tasks, minutes and reported cost.
+    $runRows = @()
+    $runText = Get-GitText $logRef "$($autopilot.logDir)/runs.jsonl"
+    if ($runText) {
+        $records = @(@($runText -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } | Where-Object { $_ })
+        $runIds = @($records | ForEach-Object { [string]$_.run } | Select-Object -Unique | Select-Object -Last 5)
+        foreach ($rid in $runIds) {
+            $items = @($records | Where-Object { [string]$_.run -eq $rid })
+            $costs = @($items | Where-Object { $null -ne $_.costUsd })
+            $runRows += [pscustomobject]@{
+                run = $rid; tasks = $items.Count
+                minutes = [math]::Round((($items | Measure-Object -Property minutes -Sum).Sum), 1)
+                cost = $(if ($costs.Count) { [math]::Round((($costs | Measure-Object -Property costUsd -Sum).Sum), 2) } else { $null })
+                results = (@($items | Group-Object result | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')
+                last = (@($items | ForEach-Object { "$($_.spec)-t$($_.task) $($_.result) $($_.minutes) min" }) -join '; ')
+            }
+        }
+    }
+
     $commits = @()
     $log = Invoke-Quiet 'git' @('-C', $root, 'log', '-10', '--date=format:%Y-%m-%d %H:%M', '--format=%h|%ad|%s', $logRef)
     if ($log.code -eq 0) { $commits = @($log.output -split "`n" | Where-Object { $_ }) }
@@ -2496,6 +2580,18 @@ function Invoke-RelayDashboard([string]$branchArg, [string]$outArg) {
         else { Add "<ul class=`"lines`">"; foreach ($line in @($sec.lines)) { Add "<li>$(ConvertTo-HtmlText $line)</li>" }; Add "</ul>" }
         Add "</div>"
     }
+
+    Add "<h2>Runs ($(ConvertTo-HtmlText $autopilot.logDir)/runs.jsonl)</h2><div class=`"card`">"
+    if ($runRows.Count -eq 0) { Add "<span class=`"sub`">nothing yet</span>" }
+    else {
+        Add "<ul class=`"lines`">"
+        foreach ($run in @($runRows | Sort-Object run -Descending)) {
+            $costText = ''; if ($null -ne $run.cost) { $costText = " &middot; $($run.cost) USD" }
+            Add "<li><b>$(ConvertTo-HtmlText $run.run)</b> &middot; $($run.tasks) task(s) &middot; $($run.minutes) min$costText &middot; $(ConvertTo-HtmlText $run.results)<br><span class=`"sub`">$(ConvertTo-HtmlText $run.last)</span></li>"
+        }
+        Add "</ul>"
+    }
+    Add "</div>"
 
     Add "<h2>Commits on $(ConvertTo-HtmlText ($logRef -replace '^origin/', ''))</h2><div class=`"card`"><ul class=`"lines`">"
     foreach ($c in $commits) { $p = $c -split '\|', 3; Add "<li>$(ConvertTo-HtmlText $p[1]) &middot; $(ConvertTo-HtmlText $p[0]) &middot; $(ConvertTo-HtmlText $p[2])</li>" }

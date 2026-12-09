@@ -473,6 +473,15 @@ try {
     Check ($prBody -match '<!-- relay:spec 005 -->' -and $prBody -match '## 005 - Next') 'autopilot: PR section for spec 005'
     $prFile = (Invoke-Git show origin/autopilot:docs/autopilot/PULL_REQUEST.md) -join "`n"
     Check ($prFile -match '## 004 - Auto' -and $prFile -match '## 005 - Next') 'autopilot: PULL_REQUEST.md on the branch has the spec sections'
+    $runLines = @(Invoke-Git show origin/autopilot:docs/autopilot/runs.jsonl | Where-Object { $_ })
+    $runRecs = @($runLines | ForEach-Object { $_ | ConvertFrom-Json })
+    Check ($runRecs.Count -eq 3) "run record: one line per task ($($runRecs.Count))"
+    $first = $runRecs[0]
+    $fields = @('run', 'spec', 'task', 'start', 'end', 'minutes', 'builds', 'rounds', 'models', 'gates', 'result', 'costUsd', 'inputTokens', 'outputTokens')
+    Check (@($fields | Where-Object { $first.PSObject.Properties.Name -notcontains $_ }).Count -eq 0) "run record: all fields ($($runLines[0]))"
+    Check ($first.spec -eq '004' -and [int]$first.task -eq 1 -and [int]$first.builds -eq 1 -and $first.result -eq 'shipped' -and $first.models.review -eq 'claude/sonnet') 'run record: spec, task, builds, result and models'
+    Check ([double]$first.costUsd -eq 0.01 -and [long]$first.inputTokens -eq 105 -and [long]$first.outputTokens -eq 20) 'run record: cost and tokens from the Claude JSON output'
+    Check (@($runRecs | ForEach-Object { $_.run } | Select-Object -Unique).Count -eq 1) 'run record: the tasks of one run share its id'
 
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $humanBody = Join-Path $tmp 'pr-body.md'
@@ -660,6 +669,8 @@ try {
     $subjects = (Invoke-Git log --format=%s origin/g1) -join "`n"
     Check ($subjects -match 'Gated step \(spec 017, task 1\)' -and $subjects -match 'Free step \(spec 018, task 1\)') 'gate: approved task committed, task outside the gates as before'
     Check (((Invoke-Git show origin/g1:docs/autopilot/LOG.md) -join "`n") -match '017-t1 .*gate specgate approved by Ann') 'gate: LOG.md names who approved'
+    $gRecs = @(Invoke-Git show origin/g1:docs/autopilot/runs.jsonl | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.spec -eq '017' })
+    Check ($gRecs.Count -eq 2 -and $gRecs[0].result -eq 'gate' -and @($gRecs[0].gates) -contains 'specgate' -and $gRecs[1].result -eq 'shipped') "run record: a gate line, then the shipped line ($($gRecs.Count))"
     Check (-not (Test-Path (Join-Path $tmp 'demo-017-t1'))) 'gate: worktree removed after shipping'
     # In the queue: a gated job waits until it is approved and blocks the queue.
     & $relay queue add '019' -Branch 'g2' | Out-Null
@@ -859,6 +870,7 @@ try {
     Check ($html -match '007-t1: stopped') 'dashboard: open question'
     Check ($html -match '&lt;script&gt;alert\(1\)&lt;/script&gt;' -and $html -notmatch '<script>') 'dashboard: titles are HTML-encoded'
     Check ($html -match 'CI runs are not available') 'dashboard: no CI without a usable gh'
+    Check ($html -match '<h2>Runs \(docs/autopilot/runs\.jsonl\)</h2>' -and $html -match '3 task\(s\) &middot; [0-9.]+ min &middot; 0\.03 USD &middot; shipped 3') "dashboard: last runs with minutes and cost"
     Remove-Item $evilSpec
 
     # --- provider grok ---------------------------------------------------------------

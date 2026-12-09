@@ -123,7 +123,7 @@ dashboard shows.
         goes on
   - [x] `pwsh -File tests/smoke.ps1` passes
 
-### [ ] Task 5 - Run record
+### [x] Task 5 - Run record
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** Every task appends one JSON line to `<logDir>/runs.jsonl` on the
@@ -134,9 +134,9 @@ dashboard shows.
   with sums per run.
 - **Tests at:** `runs.jsonl` after the autopilot block in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] One parsable line per task with the fields above
-  - [ ] The dashboard page lists the last runs with their minutes
-  - [ ] `pwsh -File tests/smoke.ps1` passes
+  - [x] One parsable line per task with the fields above
+  - [x] The dashboard page lists the last runs with their minutes
+  - [x] `pwsh -File tests/smoke.ps1` passes
 
 ### [ ] Task 6 - Container and server setup
 
@@ -244,3 +244,4 @@ dashboard shows.
 - Task 2: config `gates` (glob like .gitignore; a pattern without '/' matches the file name in any folder, a trailing '/' means the folder); pending gates in `.relay/gates.json` with an id, `relay approve` writes `.relay/approvals.json` bound to that id; changed files include both sides of renames and the check fails closed; a gated queue job blocks the queue (recommendation). Outside the file list: `tests/stubs/agent-stub.ps1` got `RELAY_STUB_MOVE` so the smoke test can rename a gated file.
 - Task 3: one issue per queue job (created at the start, closed when done), messages as comments that start with `<!-- relay -->` and are never read back as commands; `/relay` lines count only from `notify.maintainers` or the repository owner (`user.login`), new comments only (`lastComment`); answers in `.relay/answers.json`, handed to the build through `.relay/answers.md` in the worktree (never on the command line) and written under their question in QUESTIONS.md; an open question of the spec without a decided marker is asked once in a run with a channel and holds the job (exit 0, state waiting) until an answer or `notify.answerHours`, then the recommendation is built and marked; `/relay stop` writes `.relay/STOP` (read in Task 4). `Get-SpecQuestions` was extracted from `relay check`. Outside the file list: `tests/stubs/agent-stub.ps1` keeps a copy of the answers file for the checks.
 - Task 4: config `budget` (0 or missing = no limit; presets 30 tasks, 600 minutes, 20 pushes, cost 0), checked before each task after reading the channel; a limit or the stop switch ends the run with the reason in QUESTIONS.md, summary, push and exit code 4 (the final push may exceed maxPushes so no finished work stays local). `relay stop [-Clear]`; STOP set before a start means nothing is checked out or pushed; a queue job paused by the switch stays `waiting`, a budget stop becomes `stopped` (otherwise the timer would restart it at once).
+- Task 5: one JSON line per task in `<logDir>/runs.jsonl` (run id, branch, spec, task, start, end, minutes, builds, rounds, models, gates, result, reason, costUsd, inputTokens, outputTokens), written with the task commit or with the stop note; unattended Claude Code calls use `--output-format json`, relay reads the answer from `result` and adds `total_cost_usd` and usage tokens (this also feeds budget.maxCostUsd); other providers leave cost and tokens null. A task resumed after a gate has a "gate" and a "shipped" line with the same builds and rounds. The static dashboard shows the last five runs. Outside the file list: `tests/stubs/agent-stub.ps1` answers in Claude's JSON format when `--output-format json` is passed.
