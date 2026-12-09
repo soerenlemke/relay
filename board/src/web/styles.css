@@ -87,6 +87,15 @@ nav.tabs a.active { color: var(--fg); border-bottom-color: var(--accent); }
 .count-badge {
   background: var(--bad); color: #fff; border-radius: 10px; font-size: 12px; padding: 0 7px; line-height: 18px;
 }
+ul.files { margin: 4px 0 6px; padding-left: 18px; font-size: 13px; }
+code { font: 13px ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.inbox-item { display: grid !important; gap: 6px; }
+.item-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.bad-badge { background: var(--bad-bg); color: var(--bad); }
+.question-text { margin: 0; }
+.answer { display: grid; gap: 8px; }
+.answer label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+
 /* On a phone the tabs sit at the bottom, within reach of a thumb. */
 @media (max-width: 700px) {
   nav.tabs {

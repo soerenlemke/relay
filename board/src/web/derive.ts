@@ -2,7 +2,7 @@
 // line of a run, what waits for a person, counts. No React here, so Vitest
 // can test it directly.
 
-import type { Gate, Question, RelayState, Spec } from './types.ts';
+import type { Gate, RelayState, Spec } from './types.ts';
 
 /** "Run on mvp: spec 051, task 4 of 12, since 07:40", or "Idle". */
 export function runLine(state: RelayState, time: (iso: string | null) => string): string {
@@ -24,15 +24,48 @@ export function waitingGates(state: RelayState): Gate[] {
   return state.gates.filter((g) => !g.approved);
 }
 
-/** Questions asked by relay ("open question: ...") that nobody answered yet. */
-export function openQuestions(state: RelayState): Question[] {
-  return state.questions.filter((q) => q.key && /^open question:/i.test(q.text) && q.answers.length === 0);
+export interface OpenQuestion {
+  /** "052-t1": what an answer names. */
+  key: string;
+  /** The questions asked under this key, without the "open question:" prefix. */
+  texts: string[];
 }
 
-/** The recommendation in a question text ("... Recommendation: 8080."), or ''. */
+/**
+ * Questions relay asked ("- 052-t1: open question: ...") that wait for a
+ * person, one entry per key, oldest first. relay asks all open questions of
+ * a spec under one key and goes on as soon as any answer for the key exists,
+ * or after notify.answerHours ("no answer after ..."); then the key is done.
+ */
+export function openQuestions(state: RelayState): OpenQuestion[] {
+  const byKey = new Map<string, OpenQuestion>();
+  const closed = new Set<string>();
+  for (const q of state.questions) {
+    if (!q.key) continue;
+    if (q.answers.length > 0 || /^no answer after/i.test(q.text)) closed.add(q.key);
+    const match = /^open question:\s*(.*)$/i.exec(q.text);
+    if (!match) continue;
+    const entry = byKey.get(q.key) ?? { key: q.key, texts: [] };
+    entry.texts.push(match[1] ?? '');
+    byKey.set(q.key, entry);
+  }
+  return [...byKey.values()].filter((entry) => !closed.has(entry.key));
+}
+
+const RECOMMENDATION = /\bRecommendation:\s*/gi;
+
+/** The text after the last "Recommendation:" ("... Recommendation: 8080." -> "8080."), or ''. */
 export function recommendationOf(text: string): string {
-  const match = /recommendation\W*\s*(.*)$/i.exec(text);
-  return match?.[1]?.trim() ?? '';
+  const matches = [...text.matchAll(RECOMMENDATION)];
+  const last = matches.at(-1);
+  return last ? text.slice((last.index ?? 0) + last[0].length).trim() : '';
+}
+
+/** The question without its recommendation part. */
+export function questionOnly(text: string): string {
+  const matches = [...text.matchAll(RECOMMENDATION)];
+  const last = matches.at(-1);
+  return (last ? text.slice(0, last.index) : text).trim();
 }
 
 /** Gates waiting plus open questions: the Inbox badge. */

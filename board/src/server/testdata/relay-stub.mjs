@@ -1,6 +1,6 @@
 // Stand-in for relay in the board's tests (RELAY_CMD = node relay-stub.mjs).
 // "state -Json" prints the file named by RELAY_STUB_STATE; a file containing
-// FAIL makes it exit 1. "stop" and "stop -Clear" change that state. Every call appends its arguments as one JSON line to
+// FAIL makes it exit 1. "stop", "approve" and "answer" change that state. Every call appends its arguments as one JSON line to
 // RELAY_STUB_CALLS, and the most calls ever running at once go to
 // RELAY_STUB_MAX (to prove that the board never runs two at a time).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,6 +40,23 @@ function changeState(change) {
   const state = JSON.parse(readFileSync(file, 'utf8'));
   change(state);
   writeFileSync(file, JSON.stringify(state));
+}
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+if (args[0] === 'approve' && !process.env.RELAY_STUB_EXIT) {
+  changeState((state) => {
+    for (const gate of state.gates ?? []) if (gate.key === args[1]) Object.assign(gate, { approved: true, approvedBy: by });
+  });
+}
+if (args[0] === 'answer' && !process.env.RELAY_STUB_EXIT) {
+  const text = (args.find((a) => a.startsWith('-Second:')) ?? '-Second:').slice(8);
+  changeState((state) => {
+    const question = (state.questions ?? []).filter((q) => q.key === args[1]).pop();
+    if (question) question.answers.push(`answer from ${by} (${stamp()}): ${text}`);
+  });
 }
 if (args[0] === 'stop' && !process.env.RELAY_STUB_EXIT) {
   changeState((state) => {

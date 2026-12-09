@@ -99,6 +99,11 @@ A gate "waiting for a person" is one with `approved: false`.
 | `line` | The line as written in `QUESTIONS.md`. |
 | `lines` | The line and its indented lines. |
 
+The board counts a key as an open question (Inbox) while the key has a
+line `open question: ...`, none of its lines has an answer, and no line says
+`no answer after ...`: relay asks all open questions of a spec under one key
+and goes on with the first answer or after `notify.answerHours`.
+
 ## Run
 
 One record of `runs.jsonl` per task (spec 004, Task 5): `run` (run id),

@@ -4,6 +4,8 @@
 import { useEffect, useState } from 'react';
 import { fetchMe, shortTime, useLiveState } from './api.ts';
 import { Overview } from './Overview.tsx';
+import { Inbox } from './Inbox.tsx';
+import { waitingCount } from './derive.ts';
 import type { Me } from './types.ts';
 
 const TABS = [
@@ -65,6 +67,11 @@ export function App() {
         {TABS.map((t) => (
           <a key={t.id} href={`#/${t.id}`} className={t.id === tab ? 'active' : ''} aria-current={t.id === tab ? 'page' : undefined}>
             {t.label}
+            {t.id === 'inbox' && state && waitingCount(state) > 0 && (
+              <span className="count-badge" data-testid="inbox-badge" aria-label={`${waitingCount(state)} waiting`}>
+                {waitingCount(state)}
+              </span>
+            )}
           </a>
         ))}
       </nav>
@@ -89,6 +96,8 @@ export function App() {
           <p className="sub">{snapshot?.error && !state ? 'No state yet: relay state did not answer (see above).' : 'Loading the state...'}</p>
         ) : tab === 'overview' ? (
           <Overview state={state} me={me} />
+        ) : tab === 'inbox' ? (
+          <Inbox state={state} me={me} />
         ) : (
           <p className="sub">This view comes with a later version of the board.</p>
         )}

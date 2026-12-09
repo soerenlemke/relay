@@ -193,7 +193,7 @@ channel always agree.
   - [x] A viewer sees no action buttons
   - [x] `npm run test:e2e` in `board/` passes at 390 and 1366 px
 
-### [ ] Task 7 - Inbox: gates and questions
+### [x] Task 7 - Inbox: gates and questions
 
 - **Files:** `board/src/web/Inbox.tsx` (create), `board/e2e/inbox.spec.ts`
   (create), `board/src/web/App.tsx` (modify)
@@ -204,11 +204,11 @@ channel always agree.
   item moves to "Done today" with who did it.
 - **Tests at:** Playwright with stub state.
 - **Acceptance:**
-  - [ ] Approving a gate calls `gate-approve` with the right spec-task
-  - [ ] An answer with text calls `question-answer`; "Accept" calls
+  - [x] Approving a gate calls `gate-approve` with the right spec-task
+  - [x] An answer with text calls `question-answer`; "Accept" calls
         `question-accept`
-  - [ ] The badge count equals gates plus open questions
-  - [ ] `npm run test:e2e` passes at 390 and 1366 px
+  - [x] The badge count equals gates plus open questions
+  - [x] `npm run test:e2e` passes at 390 and 1366 px
 
 ### [ ] Task 8 - Specs: read, decide, approve
 
@@ -315,3 +315,4 @@ channel always agree.
 - Task 4: `StateService` runs `state -Json` every RELAY_BOARD_REFRESH seconds, on `refresh()` (a call during a read makes it read once more) and on changes of relay's state files in `.relay/` (allowlist: STOP, queue, gates, approvals, answers, locks; logs are left out) or under `.git/refs/`, debounced 1 s; relay's `generated` field does not count as a change; error notes mask credentials in URLs. SSE sends the newest state per client (no unbounded queue) and a ping every 25 s. Outside the file list: `src/server/relay.ts` (RelayRunner, shared with the actions: short calls one at a time, no shell; the long `queue run` of task 5 runs beside them on purpose, it holds relay's own lock) and `src/server/main.ts` (wiring).
 - Task 5: `POST /api/actions/<name>` with JSON input (queue-add {specs, branch}, gate-approve/question-accept {specTask}, question-answer {specTask, text}, spec-approve {spec, decision}); checked as in the spec plus no control characters, passed as an argument list in the `-Name:value` form (a value starting with '-' stays a value) with `-By:<logged-in person>`; every action, also a refused or failed one, gets a line in `.relay/board/audit.jsonl` (time, person, action, arguments, result); run-now starts `queue run` in the background and is refused (409) while a run holds a lock. Outside the file list: `src/server/main.ts` (wiring) and `src/server/relay.ts` (a spawn that throws at once now ends as exit code 127).
 - Task 6: React page built by Vite into `board/dist/web`, served by the board only after login (index.html for every page path, files under /assets); four tabs (top on a desktop, bottom under 700 px), live dot with EventSource that also reopens after an error answer (backoff 2 to 30 s; this path has no automated test), overview with state line, brake with confirmation, queue (Run now, Add specs), counts, log lines, CI and pull request. The page has no inline scripts or styles (CSP). Referrer-Policy is now `same-origin`: with `no-referrer` browsers send `Origin: null` on form posts and the board refused its own login form. Outside the file list: `src/web/{types,api,derive}.ts`, `src/web/ui.tsx`, `src/web/derive.test.ts`, `e2e/{setup,fixtures}.ts`, `src/server/{app,main}.ts` (serving the page), `src/server/testdata/relay-stub.mjs` (stop changes the stub state; `actions.test.ts` follows), `tsconfig.json`, `package.json` (scripts, React, Vite, Playwright with exact versions). `PW_CHROMIUM_PATH` points Playwright to an installed Chromium.
+- Task 7: Inbox with waiting gates (files per gate, approve after a confirmation) and open questions, one item per key as relay asks them (accept the recommendation or answer in a text field); a key counts as answered once any of its lines has an answer or relay built it after `notify.answerHours` (documented in board/STATE.md); the Inbox tab shows the count; "Done today" lists approved gates and today's answers with the person. Deviation: no diff link for a gate, because a gated task is not committed and the diff endpoint serves only commits; the Inbox names the kept worktree instead (docs/autopilot/QUESTIONS.md). Outside the file list: `src/web/derive.ts`, `styles.css`, the stub (approve and answer change its state), `board/STATE.md`.
