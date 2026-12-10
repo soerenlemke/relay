@@ -345,6 +345,7 @@ try {
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $out = (& $relay autopilot 001 -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match '001 task 2: Second step') "autopilot -DryRun lists the open task ($out)"
+    Check ($out -match 'feedback\.jsonl') 'autopilot -DryRun says that feedback is kept'
     Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot -DryRun starts no agent'
     $msg = Get-ThrownMessage { & $relay autopilot 001 -Branch main }
     Check ($msg -like '*never on main*') "autopilot refuses main ($msg)"
@@ -544,6 +545,13 @@ try {
     $apQuestions = (Invoke-Git show origin/autopilot:docs/autopilot/QUESTIONS.md) -join "`n"
     Check ($apQuestions -match '007-t1: stopped') 'autopilot: stop recorded in QUESTIONS.md'
     Check (-not (Test-Path $lockFile)) 'autopilot: lock removed after a stop'
+    # Spec 006: the feedback of a stopped task is on the integration branch.
+    $fbRaw = @(Invoke-Git show origin/autopilot:docs/autopilot/feedback.jsonl | Where-Object { $_ })
+    $fbStop = @($fbRaw | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.spec -eq '007' })
+    Check ($fbStop.Count -eq 2 -and $fbStop[0].round -eq 1 -and $fbStop[1].round -eq 2) "feedback: a stopped task leaves one line per round ($($fbStop.Count))"
+    Check (@($fbStop | Where-Object { $_.kind -eq 'review' -and $_.task -eq 1 -and ([string]$_.text).StartsWith('Feedback for the build agent') }).Count -eq 2) 'feedback: review lines start at the feedback section'
+    Check (@($fbRaw | Select-Object -Unique).Count -eq $fbRaw.Count) 'feedback: every line once'
+    Check (-not (Test-Path (Join-Path $tmp 'demo-007-t1/.relay/feedback-pending.jsonl'))) 'feedback: nothing pending after a stop'
 
     # Push modes task and end, each on its own branch (specs 004 and 005: 3 tasks).
     $configPath = Join-Path $repo 'relay.config.json'
@@ -575,6 +583,48 @@ try {
     Invoke-Git fetch -q origin | Out-Null
     $subjects = (Invoke-Git log --format=%s origin/ap-endstop) -join "`n"
     Check ($subjects -match 'Next step \(spec 005, task 1\)') 'autopilot push end: finished task pushed although the run stopped'
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+
+    # --- feedback of the rounds is kept (spec 006) -------------------------------------
+    Write-Host ''
+    Write-Host '# feedback records'
+    foreach ($n in @('090', '091')) {
+        $fbSpec = "# $n - Feedback`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Needs a round`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n"
+        [System.IO.File]::WriteAllText((Join-Path $repo "docs/specs/$n-feedback.md"), $fbSpec, $utf8)
+    }
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'specs 090 and 091' | Out-Null
+    Invoke-Git push -q | Out-Null
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName lessons -NotePropertyValue ([pscustomobject]@{ maxFeedbackChars = 20 }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    # The check fails once, then passes: one line of kind check, cut to 20 characters.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $env:RELAY_STUB_CHECK_ONCE = Join-Path $tmp 'check-once-090'
+    & $relay autopilot '090' -Branch 'ap-fb' | Out-Null
+    $env:RELAY_STUB_CHECK_ONCE = ''
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 2) 'feedback: the failing check starts a second build'
+    Invoke-Git fetch -q origin | Out-Null
+    $fbLines = @(Invoke-Git show origin/ap-fb:docs/autopilot/feedback.jsonl | Where-Object { $_ })
+    $fb = @($fbLines | ForEach-Object { $_ | ConvertFrom-Json })
+    Check ($fb.Count -eq 1) "feedback: one line for one check round ($($fb.Count))"
+    Check ($fb.Count -eq 1 -and $fb[0].kind -eq 'check' -and $fb[0].spec -eq '090' -and $fb[0].task -eq 1 -and $fb[0].round -eq 1 -and $fb[0].command -eq 'checkcmd test' -and $fb[0].branch -eq 'ap-fb') "feedback: kind, spec, task, round and command recorded ($($fbLines -join ' '))"
+    Check ($fb.Count -eq 1 -and ([string]$fb[0].text).EndsWith(' [cut]') -and ([string]$fb[0].text).Length -eq 26) 'feedback: a long text is cut to maxFeedbackChars'
+    # keepFeedback false: nothing is written.
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName lessons -NotePropertyValue ([pscustomobject]@{ keepFeedback = $false }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $out = (& $relay autopilot '091' -Branch 'ap-nofb' -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    Check ($out -match 'not kept') 'feedback: -DryRun says when feedback is not kept'
+    $env:RELAY_STUB_CHECK_ONCE = Join-Path $tmp 'check-once-091'
+    & $relay autopilot '091' -Branch 'ap-nofb' | Out-Null
+    $env:RELAY_STUB_CHECK_ONCE = ''
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/ap-nofb) -join "`n"
+    Check ($subjects -match 'Needs a round \(spec 091, task 1\)') 'feedback off: the task still ships after its round'
+    $msg = Get-ThrownMessage { Invoke-Git cat-file -e 'origin/ap-nofb:docs/autopilot/feedback.jsonl' }
+    Check ($msg -ne '') 'feedback off: no feedback.jsonl with keepFeedback false'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- queue ----------------------------------------------------------------------
