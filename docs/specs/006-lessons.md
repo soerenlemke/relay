@@ -54,7 +54,7 @@ which proposals are taken; agents never change their own setup unnoticed.
 
 ## Tasks
 
-### [ ] Task 1 - Keep the feedback of every round
+### [x] Task 1 - Keep the feedback of every round
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** New config block `lessons` with defaults in the script:
@@ -75,19 +75,19 @@ which proposals are taken; agents never change their own setup unnoticed.
 - **Tests at:** `relay autopilot` in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] A stub run where the check fails once and then passes leaves exactly
+  - [x] A stub run where the check fails once and then passes leaves exactly
         one line with `kind` `check`, the task's spec and number and round 1
         in `feedback.jsonl` on the integration branch
-  - [ ] A stub run where the review says `Verdict: changes` once leaves one
+  - [x] A stub run where the review says `Verdict: changes` once leaves one
         line with `kind` `review` whose text starts at "Feedback for the build
         agent"
-  - [ ] A task that stops after the last round leaves its feedback lines on
+  - [x] A task that stops after the last round leaves its feedback lines on
         the integration branch, each line once
-  - [ ] A feedback text longer than `maxFeedbackChars` is cut and ends with
+  - [x] A feedback text longer than `maxFeedbackChars` is cut and ends with
         ` [cut]`; every line of the file parses as JSON
-  - [ ] With `"lessons": { "keepFeedback": false }` no `feedback.jsonl` exists
+  - [x] With `"lessons": { "keepFeedback": false }` no `feedback.jsonl` exists
         after the run
-  - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
+  - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
 ### [ ] Task 2 - `relay lessons`: numbers and proposals
@@ -236,3 +236,15 @@ which proposals are taken; agents never change their own setup unnoticed.
 ## Implementation notes
 
 <!-- The build agent appends one line per finished task. -->
+
+- Task 1 (2026-12-10): feedback lines are first written to
+  `.relay/feedback-pending.jsonl` in the task worktree and reach
+  `feedback.jsonl` when the task ships (task worktree) or stops (integration
+  worktree), at the same moments as the run record. Writing them straight
+  into the log folder of a kept worktree would have left committed lines
+  there twice. Outside the Files list: `tests/stubs/checkcmd.ps1` got
+  `RELAY_STUB_CHECK_ONCE` (fail once), needed for the "fails once, then
+  passes" check. The feedback of the round that exceeds `maxRounds` is not
+  kept (no feedback file is written then); the stop reason names the check.
+  Smoke test green on Windows PowerShell 5.1, PowerShell 7 on Windows and
+  Linux (CI run 48619157492).
