@@ -74,3 +74,6 @@
 - [ ] Bitbucket / GitLab support for `ship`
 - [ ] Cross-platform CLI (single binary) instead of PowerShell
 - [ ] Org-wide rollout via `.github-private` agents
+- [x] Lessons: feedback rounds kept (`feedback.jsonl`), `relay lessons`,
+  lessons at the end of an autopilot run and in the pull request, gate
+  `agent-setup` (spec 006)

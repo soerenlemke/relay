@@ -966,6 +966,12 @@ function Invoke-RelayDoctor {
         if ($blocked.Count -gt 0) { Report 'WARN' "claude agents cannot load skills (no Skill tool): $($blocked -join ', '). Run install.ps1 again" }
     }
 
+    # Agents must not change their own setup unnoticed (docs/AUTOPILOT.md, Lessons).
+    if (@($gates).Count -gt 0) {
+        if (@(Get-GateHits @('AGENTS.md')).Count -gt 0) { Report 'ok' 'gates cover the agent setup (AGENTS.md)' }
+        else { Report 'WARN' 'no gate covers the agent setup (AGENTS.md): add the agent-setup gate from docs/AUTOPILOT.md (Lessons)' }
+    }
+
     if ($logOn) { Report 'info' 'logging on: sessions and skills in .relay/logs (relay.ps1 log)' }
     else { Report 'info' 'logging off: add -Log to a command or set logging.enabled' }
 
@@ -1354,6 +1360,8 @@ function Stop-AutopilotRun([string]$intDir, [string]$branch, [string]$reason) {
     Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
     Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', 'docs(autopilot): run stopped') | Out-Null
     $script:pendingPush = $true
+    # A budget ends the run: its lessons are written. The stop switch does not wait for them.
+    if ($reason -notlike 'stop switch*') { Invoke-RunLessons $intDir }
     Save-AutopilotSummary $intDir
     Push-Integration $intDir $branch
     Update-AutopilotPr $branch $intDir
@@ -1519,6 +1527,8 @@ function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]
     Invoke-GitChecked @('-C', $intDir, 'add', '-A') | Out-Null
     $what = 'stopped'; if ($code -eq 3) { $what = 'waits at a gate' }
     Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): task $task of spec $spec $what") | Out-Null
+    # A stopped task ends the run: its lessons are written. A gate does not.
+    if ($code -ne 3) { Invoke-RunLessons $intDir }
     Save-AutopilotSummary $intDir
     # Whatever the push mode: the tasks finished before the stop reach the remote.
     $script:pendingPush = $true
@@ -2092,6 +2102,8 @@ function New-AutopilotBlocks([string]$intDir) {
     if (Test-Path $questions) { $questionLines = @(Get-Content $questions -Encoding UTF8 | Where-Object { $_ -match '^- ' }) }
     if ($questionLines.Count -gt 0) { $summary += "`n## Questions`n`n" + (($questionLines | Select-Object -Last 30) -join "`n") + "`n" }
     $blocks['summary'] = $summary.TrimEnd("`n")
+    $lessonsBlock = Get-LessonsBlock $intDir ([string]$script:runId)
+    if ($lessonsBlock) { $blocks['lessons'] = $lessonsBlock }
 
     foreach ($spec in @($script:runSpecs)) {
         $path = Join-Path $intDir "docs/specs/$((Get-SpecFile $spec).Name)"
@@ -2322,6 +2334,64 @@ function Write-RelayLessons([string]$intDir, [string]$runId, [bool]$useAgent = $
     return $asked
 }
 
+# The lessons step at the end of an autopilot run (lessons.auto): writes the
+# run's section into LESSONS.md and commits it on the integration branch, so
+# it goes out with the run's last push. Never fails the run: an error becomes
+# a warning and a line in QUESTIONS.md.
+function Invoke-RunLessons([string]$intDir) {
+    $mode = [string]$lessons.auto
+    $runId = [string]$script:runId
+    if ($mode -eq 'never' -or -not $runId -or -not $intDir) { return }
+    try {
+        $hasFeedback = @(Read-JsonLines $intDir 'feedback.jsonl' | Where-Object { [string]$_.run -eq $runId }).Count -gt 0
+        $hasTasks = @(Read-JsonLines $intDir 'runs.jsonl' | Where-Object { [string]$_.run -eq $runId }).Count -gt 0
+        if (-not $hasFeedback -and ($mode -eq 'onFeedback' -or -not $hasTasks)) { return }
+        # With the cost budget used up only the numbers are written.
+        $useAgent = -not ($budget.maxCostUsd -gt 0 -and $script:runCost -ge $budget.maxCostUsd)
+        Write-Host "Lessons of run $runId"
+        Write-RelayLessons $intDir $runId $useAgent | Out-Null
+    } catch {
+        $why = ([string]$_.Exception.Message -replace '\s+', ' ').Trim()
+        Write-Warning "The lessons step failed: $why"
+        try { Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' "- lessons: failed, $why" } catch { }
+    }
+    try {
+        $status = Invoke-Quiet 'git' @('-C', $intDir, 'status', '--porcelain', '--', $autopilot.logDir)
+        if (([string]$status.output).Trim()) {
+            Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+            Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): lessons of run $runId") | Out-Null
+            $script:pendingPush = $true
+        }
+    } catch { Write-Warning "Could not commit the lessons of run ${runId}: $($_.Exception.Message)" }
+}
+
+# The pull request block of a run's lessons: its numbers and the lesson
+# headings with their Kind and Change lines. '' when LESSONS.md has no
+# section for the run.
+function Get-LessonsBlock([string]$intDir, [string]$runId) {
+    if (-not $runId) { return '' }
+    $file = Join-Path (Join-Path $intDir $autopilot.logDir) 'LESSONS.md'
+    if (-not (Test-Path $file)) { return '' }
+    $text = [System.IO.File]::ReadAllText($file, (New-Object System.Text.UTF8Encoding $false)) -replace "`r`n", "`n"
+    $section = ''
+    foreach ($part in [regex]::Split($text, '(?m)^(?=## Run )')) {
+        if ($part.StartsWith("## Run $runId ")) { $section = $part }
+    }
+    if (-not $section) { return '' }
+    $out = @("## Lessons of run $runId", '')
+    $inLessons = $false
+    foreach ($line in @($section -split "`n")) {
+        if ($line -match '^### (L\d+ - .+)$') { $inLessons = $true; $out += "- **$($Matches[1].Trim())**" }
+        elseif ($line -match '^### Unparsed answer') { $inLessons = $true; $out += '- The answer had no lesson headings; see the file.' }
+        elseif (-not $inLessons -and $line -match '^- ') { $out += $line }
+        elseif (-not $inLessons -and $line -match '^No (lessons|feedback rounds)') { $out += ''; $out += $line }
+        elseif ($inLessons -and $line -match '^\s*- \*\*(Kind|Change):\*\*\s*(.+)$') { $out += "  - $($Matches[1]): $($Matches[2].Trim())" }
+    }
+    $out += ''
+    $out += "Details: $($autopilot.logDir)/LESSONS.md. Nothing here is applied automatically."
+    return ($out -join "`n")
+}
+
 # The integration worktree of a branch for commands outside a run: created
 # from the local or remote branch when it is missing, fast-forwarded to the
 # remote. Unlike Initialize-Integration it never merges main.
@@ -2376,6 +2446,9 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
     if (@('task', 'spec', 'end') -notcontains [string]$autopilot.push) {
         throw "autopilot.push in relay.config.json must be one of task, spec, end (is '$($autopilot.push)')."
     }
+    if (@('onFeedback', 'always', 'never') -notcontains [string]$lessons.auto) {
+        throw "lessons.auto in relay.config.json must be one of onFeedback, always, never (is '$($lessons.auto)')."
+    }
     $branch = [string]$autopilot.branch
     if ($branchArg) { $branch = $branchArg }
     Assert-BranchName $branch
@@ -2401,6 +2474,7 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
         Write-Host "Per task: build, checks, review, up to $($autopilot.maxRounds) feedback round(s), commit to $branch. Push: $($autopilot.push)."
         if ($lessons.keepFeedback) { Write-Host "The feedback of each round is kept in $($autopilot.logDir)/feedback.jsonl (lessons.keepFeedback)." }
         else { Write-Host "The feedback of the rounds is not kept (lessons.keepFeedback is false)." }
+        Write-Host "Lessons at the end of the run: $($lessons.auto) (lessons.auto)."
         $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
         if (Test-AutopilotLockActive $held) { Write-Host "Another run holds the lock on $branch since $($held.started) (pid $($held.pid))." }
         else { Write-Host "No other run holds the lock on $branch." }
@@ -2445,12 +2519,15 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
             }
             if ($script:runHold) { break }
             if ($autopilot.push -ne 'end') {
+                # The lessons of the run go into the last push of the run.
+                if ($spec -eq $specs[$specs.Count - 1]) { Invoke-RunLessons $intDir }
                 Save-AutopilotSummary $intDir
                 Push-Integration $intDir $branch
                 Update-AutopilotPr $branch $intDir
             }
         }
         if ($autopilot.push -eq 'end' -or $script:runHold) {
+            if (-not $script:runHold) { Invoke-RunLessons $intDir }
             Save-AutopilotSummary $intDir
             Push-Integration $intDir $branch
             Update-AutopilotPr $branch $intDir

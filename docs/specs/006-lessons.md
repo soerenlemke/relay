@@ -141,7 +141,7 @@ which proposals are taken; agents never change their own setup unnoticed.
   - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
-### [ ] Task 3 - Lessons at the end of an autopilot run and in the pull request
+### [x] Task 3 - Lessons at the end of an autopilot run and in the pull request
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** When an autopilot run ends (all tasks done, a task stopped, or a
@@ -161,21 +161,21 @@ which proposals are taken; agents never change their own setup unnoticed.
   the run. `-DryRun` names the `lessons.auto` mode.
 - **Tests at:** `relay autopilot` in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] A stub run with one feedback round ends with `LESSONS.md` on the
+  - [x] A stub run with one feedback round ends with `LESSONS.md` on the
         integration branch and a `<!-- relay:lessons -->` block in
         `PULL_REQUEST.md`
-  - [ ] A stub run without feedback rounds and `auto: onFeedback` starts no
+  - [x] A stub run without feedback rounds and `auto: onFeedback` starts no
         lessons agent and has no lessons block
-  - [ ] With `"lessons": { "auto": "never" }` no lessons agent starts even
+  - [x] With `"lessons": { "auto": "never" }` no lessons agent starts even
         after feedback rounds
-  - [ ] A lessons agent that fails (stub exits with an error) leaves the run's
+  - [x] A lessons agent that fails (stub exits with an error) leaves the run's
         exit code unchanged and a `lessons: failed` line in `QUESTIONS.md`
-  - [ ] `autopilot -DryRun` prints the lessons mode; `"auto": "sometimes"`
+  - [x] `autopilot -DryRun` prints the lessons mode; `"auto": "sometimes"`
         stops the run before any agent starts
-  - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
+  - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
-### [ ] Task 4 - Gate for the agent setup, rule for the build agent, docs
+### [x] Task 4 - Gate for the agent setup, rule for the build agent, docs
 
 - **Files:** `presets/*.json` (modify), `scripts/relay.ps1` (modify),
   `template/agents/build.md` (modify), `docs/AUTOPILOT.md` (modify),
@@ -196,14 +196,14 @@ which proposals are taken; agents never change their own setup unnoticed.
   `docs/DESIGN.md`.
 - **Tests at:** `relay doctor` and `relay autopilot` in `tests/smoke.ps1`.
 - **Acceptance:**
-  - [ ] Every `presets/*.json` parses and has a gate named `agent-setup`
-  - [ ] In a stub run with the generic preset, a task whose diff changes
+  - [x] Every `presets/*.json` parses and has a gate named `agent-setup`
+  - [x] In a stub run with the generic preset, a task whose diff changes
         `AGENTS.md` stops at the gate `agent-setup` with exit code 3
-  - [ ] `relay doctor` warns for a config whose gates do not cover
+  - [x] `relay doctor` warns for a config whose gates do not cover
         `AGENTS.md` and does not warn for the generic preset
-  - [ ] `docs/AUTOPILOT.md` has a section "Lessons" that names all four
+  - [x] `docs/AUTOPILOT.md` has a section "Lessons" that names all four
         `lessons` keys with their defaults
-  - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
+  - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
   - [ ] (manual) Run autopilot on a real spec with a deliberately failing
         lint rule in the first build; the draft pull request shows a lessons
@@ -259,3 +259,19 @@ which proposals are taken; agents never change their own setup unnoticed.
   before the first `### L` heading of an answer is dropped. The stub got a
   lessons answer (`RELAY_STUB_LESSONS`). Smoke test green on all three
   platforms (CI run 48621264024).
+- Task 3 (2026-12-10): the lessons step runs once per run, before the last
+  summary and push: after the last spec, when a task stops (not at a gate)
+  and when a budget ends the run (not with the stop switch). Its commit
+  `docs(autopilot): lessons of run <id>` goes out with that push, no extra
+  one. The pull request block is headed `## Lessons of run <id>`; a later
+  run without lessons on the same branch leaves the older block in place
+  (blocks are only replaced, never removed), the run id in the heading says
+  which run it belongs to. `lessons.auto: always` still writes nothing for a
+  run without any task. Run ids have a resolution of one second: two runs on
+  one branch within the same second would share their lessons (the smoke
+  test waits a second for that reason).
+- Task 4 (2026-12-10): the gate went into all five presets as specified.
+  `relay doctor` also prints an `ok` line when the gates cover `AGENTS.md`.
+  The manual acceptance item (a real run with a failing lint rule) is open.
+  Smoke test green on Windows PowerShell 5.1, PowerShell 7 on Windows and
+  Linux (CI run 48625606950).

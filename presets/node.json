@@ -60,6 +60,7 @@
   },
   "budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 },
   "gates": [
+    { "name": "agent-setup", "paths": ["AGENTS.md", ".claude/**", ".github/agents/**", ".github/copilot-instructions.md", "relay.config.json", "scripts/relay.ps1", "scripts/relay-hook.ps1"] },
     { "name": "dependencies", "paths": ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", ".npmrc"] },
     { "name": "ci", "paths": [".github/workflows/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile"] },
     { "name": "migrations", "paths": ["**/migrations/**"] },

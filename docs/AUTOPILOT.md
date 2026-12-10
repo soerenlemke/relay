@@ -279,6 +279,62 @@ task, start, end, minutes, builds, feedback rounds, models, gates hit, result
 the agent reports them, cost and tokens. `relay dashboard` and the board
 show the last runs with their sums.
 
+### Lessons
+
+Every time a check fails or the review asks for changes, the build agent made
+a mistake that the setup did not prevent. relay keeps these rounds and turns
+them into proposals, so the same mistake costs a round only once.
+
+- **What is kept:** each feedback round appends one JSON line to
+  `feedback.jsonl` in `autopilot.logDir`: run, branch, spec, task, round,
+  kind (`check` or `review`), the check command and the feedback text.
+- **`relay lessons -Branch <branch> [-Run <id>]`:** writes the section of one
+  run (default: the newest) into `LESSONS.md` in the same folder: the numbers
+  (tasks, feedback rounds, the check that failed most often, stopped tasks)
+  and up to `maxLessons` proposals from the review role. Each proposal names
+  where it was seen, its kind (a rule, a check, a gate, a skill, a spec habit)
+  and one concrete change. A second call replaces the section of that run.
+- **At the end of a run:** autopilot does the same on its own when the run
+  ends (all tasks done, a task stopped, a budget reached; not at a gate and
+  not with the stop switch). The draft pull request gets a block with the
+  numbers and the proposals. With the cost budget used up only the numbers
+  are written. A failing lessons step never fails the run: it leaves a
+  warning and a `lessons: failed` line in `QUESTIONS.md`.
+- **A person applies them.** relay changes no rule, check or gate by itself.
+  The `agent-setup` gate below keeps a build agent from doing it either.
+
+```json
+"lessons": {
+  "keepFeedback": true,
+  "maxFeedbackChars": 4000,
+  "auto": "onFeedback",
+  "maxLessons": 7
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `keepFeedback` | `true` | Keep the feedback rounds in `feedback.jsonl` |
+| `maxFeedbackChars` | `4000` | Longer feedback texts are cut |
+| `auto` | `onFeedback` | Lessons at the end of a run: `onFeedback` (only when the run had a feedback round), `always`, `never` |
+| `maxLessons` | `7` | The most proposals per run |
+
+**Secrets:** the kept text is the output of your checks and the review. If a
+check can print tokens or personal data, that output lands in git on the
+integration branch. Set `keepFeedback` to `false` or a small
+`maxFeedbackChars`, or fix the check.
+
+The presets ship a gate for the agent setup, so a task that changes the rules
+it works under waits for a person:
+
+```json
+{ "name": "agent-setup", "paths": ["AGENTS.md", ".claude/**", ".github/agents/**", ".github/copilot-instructions.md", "relay.config.json", "scripts/relay.ps1", "scripts/relay-hook.ps1"] }
+```
+
+`relay doctor` warns when a config has gates but none covers `AGENTS.md`. In
+a repository whose product is these scripts (relay itself), drop the two
+script paths from the gate.
+
 ### Exit codes
 
 | Code | Meaning |
