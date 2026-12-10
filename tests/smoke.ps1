@@ -687,6 +687,8 @@ try {
     Check ($prText -match '<!-- relay:lessons -->' -and $prText -match '\*\*L1 - Run the check before handing over\*\*' -and $prText -match '  - Kind: rule' -and $prText -match 'Nothing here is applied automatically') "autopilot lessons: a lessons block in the pull request text ($prText)"
     $pushes = @(Invoke-Git -C $origin reflog show --format=%H 'refs/heads/ap-les').Count
     Check ($pushes -eq 1) "autopilot lessons: they go out with the run's last push ($pushes)"
+    # Run ids have a resolution of one second; stub runs are faster than that.
+    Start-Sleep -Milliseconds 1100
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     & $relay autopilot '093' -Branch 'ap-les' | Out-Null
     $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
@@ -749,6 +751,7 @@ try {
     try { $out = (& $psExe -NoProfile -File $relay doctor 2>&1 | ForEach-Object { "$_" }) -join "`n" } finally { $ErrorActionPreference = $oldEap }
     Check ($out -match 'WARN\s+no gate covers the agent setup') "doctor warns when no gate covers the agent setup ($out)"
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
+    $config = $savedConfig | ConvertFrom-Json
 
     # --- queue ----------------------------------------------------------------------
     Write-Host ''
