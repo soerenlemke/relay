@@ -19,6 +19,7 @@
 #   .\scripts\relay.ps1 log [-Last 10]                    logged sessions and skills used
 #   .\scripts\relay.ps1 check 001                          check a spec before building
 #   .\scripts\relay.ps1 autopilot 004,007 [-Branch mvp] [-DryRun] [-Wait]   unattended run (docs/AUTOPILOT.md)
+#   .\scripts\relay.ps1 lessons [-Branch mvp] [-Run id]        what the feedback rounds of a run say (LESSONS.md)
 #   .\scripts\relay.ps1 dashboard [-Out page.html] [-Branch mvp]    one HTML page with the state of the repo
 #   .\scripts\relay.ps1 queue [add '004,007' -Branch mvp | run | remove <id>]   run queue for a timer (server mode)
 #   .\scripts\relay.ps1 approve 004-t2 [-By name]          open a gate: the next run commits that task
@@ -33,7 +34,7 @@
 # Works with Windows PowerShell 5.1 and PowerShell 7.
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state', 'answer', 'spec-approve')]
+    [ValidateSet('research', 'build', 'review', 'ship', 'run', 'status', 'doctor', 'retro', 'log', 'check', 'autopilot', 'dashboard', 'queue', 'approve', 'stop', 'state', 'answer', 'spec-approve', 'lessons')]
     [string]$Command,
 
     # Spec number (e.g. 001), or the question for 'research'. 'autopilot' takes several: 004,007.
@@ -66,7 +67,9 @@ param(
     # For 'dashboard': where the HTML page goes (default .relay/dashboard.html).
     [string]$Out = '',
     # Who approves or answers (approve); default: git user.name.
-    [string]$By = ''
+    [string]$By = '',
+    # For 'lessons': the run id (default: the newest run in runs.jsonl).
+    [string]$Run = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -2177,6 +2180,196 @@ function Update-AutopilotPr([string]$branch, [string]$intDir) {
     } finally { Remove-Item -Force $bodyFile -ErrorAction SilentlyContinue }
 }
 
+# ---------------------------------------------------------------------------
+# Lessons: what the feedback rounds of a run say (docs/specs/006-lessons.md)
+# ---------------------------------------------------------------------------
+
+# The JSON lines of a file in the log folder of $dir as objects; lines that
+# do not parse are skipped.
+function Read-JsonLines([string]$dir, [string]$name) {
+    $file = Join-Path (Join-Path $dir $autopilot.logDir) $name
+    $items = @()
+    if (-not (Test-Path $file)) { return $items }
+    foreach ($line in @(Get-Content $file -Encoding UTF8 | Where-Object { $_ -and $_.Trim() })) {
+        try { $items += ($line | ConvertFrom-Json) } catch { }
+    }
+    return $items
+}
+
+# The numbers of one run as Markdown list items, computed without a model.
+function Get-LessonNumbers($runRecs, $fbRecs) {
+    $runRecs = @($runRecs); $fbRecs = @($fbRecs)
+    $lines = @()
+    $shipped = @($runRecs | Where-Object { $_.result -eq 'shipped' }).Count
+    $stopped = @($runRecs | Where-Object { $_.result -eq 'stopped' })
+    $gate = @($runRecs | Where-Object { $_.result -eq 'gate' }).Count
+    $lines += "- Tasks: $($runRecs.Count) (shipped $shipped, stopped $($stopped.Count), at a gate $gate)"
+    $withFeedback = @($fbRecs | ForEach-Object { "$($_.spec)-t$($_.task)" } | Select-Object -Unique)
+    $lines += "- Tasks with feedback rounds: $($withFeedback.Count)"
+    $checks = @($fbRecs | Where-Object { $_.kind -eq 'check' })
+    $reviews = @($fbRecs | Where-Object { $_.kind -eq 'review' })
+    $lines += "- Feedback rounds: $($fbRecs.Count) (check $($checks.Count), review $($reviews.Count))"
+    if ($checks.Count -gt 0) {
+        $top = @($checks | Group-Object -Property command | Sort-Object -Property Count -Descending)[0]
+        $lines += "- Check that failed most often: '$($top.Name)' ($($top.Count))"
+    }
+    foreach ($rec in $stopped) { $lines += "- Stopped: $($rec.spec)-t$($rec.task): $($rec.reason)" }
+    return $lines
+}
+
+# Asks the review role for the lessons of a run. The numbers, the feedback
+# rounds and the open points go into .relay/lessons-input.md in the
+# integration worktree (a long prompt would not fit on a Windows command
+# line); the file is removed afterwards. Returns the agent's answer.
+function Get-LessonsAnswer([string]$intDir, [string]$runId, $numbers, $fbRecs, $runRecs) {
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $scratch = Join-Path $intDir '.relay'
+    $madeScratch = -not (Test-Path $scratch)
+    if ($madeScratch) { New-Item -ItemType Directory -Path $scratch -Force | Out-Null }
+    $inputFile = Join-Path $scratch 'lessons-input.md'
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("# Lessons of run $runId`n`n")
+    [void]$sb.Append("Below are the numbers, every feedback round (a failing check or the review's feedback) and the open points of one unattended relay run. ")
+    [void]$sb.Append("Find causes that came back, or that one concrete change would have prevented.`n`n")
+    [void]$sb.Append("Answer with at most $([int]$lessons.maxLessons) lessons, most frequent first, only for causes seen below. Each lesson has this form:`n`n")
+    [void]$sb.Append("    ### L1 - Short title`n`n    - **Seen in:** the tasks and how often`n    - **Kind:** one of check, gate, rule, spec-template, none`n")
+    [void]$sb.Append("    - **Change:** the file and the text or command to add`n    - **Why:** one sentence`n`n")
+    [void]$sb.Append("A mechanical mistake (a fixed pattern a tool can find) gets a check, not a rule. Do not change any file. ")
+    [void]$sb.Append("If nothing repeats or nothing concrete can be proposed, answer with the single line: No lessons.`n`n")
+    [void]$sb.Append("## Numbers`n`n" + (@($numbers) -join "`n") + "`n`n## Feedback rounds`n")
+    foreach ($rec in @($fbRecs)) {
+        $what = [string]$rec.kind
+        if ($rec.command) { $what += " '$($rec.command)'" }
+        [void]$sb.Append("`n### $($rec.spec)-t$($rec.task), round $($rec.round), $what`n`n$([string]$rec.text)`n")
+    }
+    $keys = @(@($runRecs) + @($fbRecs) | ForEach-Object { "- $($_.spec)-t$($_.task):" } | Select-Object -Unique)
+    $questionFile = Join-Path (Join-Path $intDir $autopilot.logDir) 'QUESTIONS.md'
+    if ((Test-Path $questionFile) -and $keys.Count -gt 0) {
+        $open = @()
+        foreach ($line in @(Get-Content $questionFile -Encoding UTF8)) {
+            foreach ($key in $keys) { if ($line.StartsWith($key)) { $open += $line; break } }
+        }
+        if ($open.Count -gt 0) { [void]$sb.Append("`n## Open points (QUESTIONS.md)`n`n" + ($open -join "`n") + "`n") }
+    }
+    [System.IO.File]::WriteAllText($inputFile, $sb.ToString(), $enc)
+    $prompt = "Write the lessons of an unattended relay run. Read .relay/lessons-input.md and follow the instructions at its top. Do not change any file."
+    # Non-interactive like a run: nobody can answer. The temporary record lets
+    # Read-ClaudeJson add the reported cost to the run cost.
+    $oldUnattended = $script:unattended; $oldRec = $script:taskRec
+    $script:unattended = $true
+    $script:taskRec = @{ costUsd = $null; inputTokens = $null; outputTokens = $null }
+    $r = $null
+    try { $r = Invoke-AgentOnce 'review' $intDir $prompt "lessons-$runId" $false 'review' }
+    finally {
+        $script:unattended = $oldUnattended; $script:taskRec = $oldRec
+        if (Test-Path $inputFile) { Remove-Item -Force $inputFile }
+        if ($madeScratch -and (Test-Path $scratch) -and @(Get-ChildItem -Force $scratch).Count -eq 0) { Remove-Item -Force $scratch }
+    }
+    if (-not $r -or $r.code -ne 0) {
+        $tail = ''
+        if ($r) { $tail = (@(([string]$r.output) -split "`n") | Select-Object -Last 5) -join ' ' }
+        throw "The lessons agent failed. $tail".Trim()
+    }
+    return [string]$r.output
+}
+
+# Writes the section of one run into LESSONS.md in the log folder of the
+# integration worktree: the numbers, then the lessons of the review role
+# ($useAgent), or a note when the run had no feedback rounds. A section of
+# the same run is replaced, a new run goes on top. Changes no other file
+# and commits nothing. Returns whether an agent was asked.
+function Write-RelayLessons([string]$intDir, [string]$runId, [bool]$useAgent = $true) {
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $runRecs = @(Read-JsonLines $intDir 'runs.jsonl' | Where-Object { [string]$_.run -eq $runId })
+    $fbRecs = @(Read-JsonLines $intDir 'feedback.jsonl' | Where-Object { [string]$_.run -eq $runId })
+    $numbers = @(Get-LessonNumbers $runRecs $fbRecs)
+    $date = (Get-Date).ToString('yyyy-MM-dd')
+    if ($runId -match '^(\d{4})(\d{2})(\d{2})-') { $date = "$($Matches[1])-$($Matches[2])-$($Matches[3])" }
+    $asked = $false
+    if ($fbRecs.Count -eq 0) { $body = 'No feedback rounds in this run.' }
+    elseif (-not $useAgent) { $body = "No lessons were asked for (the cost budget is reached). The feedback is in feedback.jsonl; run relay lessons later." }
+    else {
+        $answer = ([string](Get-LessonsAnswer $intDir $runId $numbers $fbRecs $runRecs)).Trim()
+        $asked = $true
+        $first = [regex]::Match($answer, '(?m)^### L\d+')
+        if ($first.Success) { $body = $answer.Substring($first.Index).Trim() }
+        elseif ($answer.StartsWith('No lessons')) { $body = 'No lessons.' }
+        else {
+            Write-Warning "The lessons answer for run $runId has no lesson headings; it is kept under 'Unparsed answer'."
+            if (-not $answer) { $answer = '(empty)' }
+            $body = "### Unparsed answer`n`n$answer"
+        }
+    }
+    $section = "## Run $runId ($date)`n`nNumbers:`n`n" + ($numbers -join "`n") + "`n`n$body"
+
+    $folder = Join-Path $intDir $autopilot.logDir
+    if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $file = Join-Path $folder 'LESSONS.md'
+    $head = "# Lessons`n`nWhat the feedback rounds of unattended runs say, newest run first. Nothing here is applied automatically; a person decides."
+    $ids = @(); $texts = @{}
+    if (Test-Path $file) {
+        $parts = [regex]::Split(([System.IO.File]::ReadAllText($file, $enc) -replace "`r`n", "`n"), '(?m)^(?=## Run )')
+        foreach ($part in $parts) {
+            if ($part -match '^## Run (\S+)') { $ids += $Matches[1]; $texts[$Matches[1]] = $part.TrimEnd() }
+            elseif ($part.Trim()) { $head = $part.TrimEnd() }
+        }
+    }
+    if ($ids -notcontains $runId) { $ids = @($runId) + $ids }
+    $texts[$runId] = $section
+    $out = $head + "`n"
+    foreach ($id in $ids) { $out += "`n" + $texts[$id] + "`n" }
+    [System.IO.File]::WriteAllText($file, $out, $enc)
+    return $asked
+}
+
+# The integration worktree of a branch for commands outside a run: created
+# from the local or remote branch when it is missing, fast-forwarded to the
+# remote. Unlike Initialize-Integration it never merges main.
+function Open-Integration([string]$branch) {
+    $dir = Join-Path $parent ("$repoName-" + ($branch -replace '[\\/]', '-'))
+    Invoke-Quiet 'git' @('-C', $root, 'fetch', '-q', 'origin') | Out-Null
+    $hasLocal  = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/heads/$branch")).code -eq 0
+    $hasRemote = (Invoke-Quiet 'git' @('-C', $root, 'show-ref', '--verify', '--quiet', "refs/remotes/origin/$branch")).code -eq 0
+    if (-not (Test-Path $dir)) {
+        if ($hasLocal) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', $dir, $branch) | Out-Null }
+        elseif ($hasRemote) { Invoke-GitChecked @('-C', $root, 'worktree', 'add', '-q', '-b', $branch, $dir, "origin/$branch") | Out-Null }
+        else { throw "There is no integration branch $branch yet. Run autopilot first." }
+    }
+    if ($hasRemote) {
+        $ff = Invoke-Quiet 'git' @('-C', $dir, 'merge', '-q', '--ff-only', "origin/$branch")
+        if ($ff.code -ne 0) { Write-Warning "Could not fast-forward $dir to origin/${branch}: $($ff.output)" }
+    }
+    return $dir
+}
+
+# relay lessons [-Branch b] [-Run id]: the lessons of one run (default: the
+# newest in runs.jsonl), committed and pushed on the integration branch.
+function Invoke-RelayLessons([string]$branchArg, [string]$runArg) {
+    $branch = [string]$autopilot.branch
+    if ($branchArg) { $branch = $branchArg }
+    Assert-BranchName $branch
+    $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
+    if (Test-AutopilotLockActive $held) {
+        throw "An autopilot run is active on $branch since $($held.started). Run relay lessons when it is done."
+    }
+    $intDir = Open-Integration $branch
+    $runs = @(Read-JsonLines $intDir 'runs.jsonl')
+    $runId = $runArg
+    if (-not $runId -and $runs.Count -gt 0) { $runId = [string]$runs[$runs.Count - 1].run }
+    if (-not $runId) { throw "No run in $($autopilot.logDir)/runs.jsonl on $branch. Run autopilot first." }
+    $known = @($runs | Where-Object { [string]$_.run -eq $runId }).Count + @(Read-JsonLines $intDir 'feedback.jsonl' | Where-Object { [string]$_.run -eq $runId }).Count
+    if ($known -eq 0) { throw "Run $runId not found in $($autopilot.logDir) on $branch." }
+    Write-RelayLessons $intDir $runId $true | Out-Null
+    $rel = "$($autopilot.logDir)/LESSONS.md"
+    $status = Invoke-Quiet 'git' @('-C', $intDir, 'status', '--porcelain', '--', $autopilot.logDir)
+    if (([string]$status.output).Trim()) {
+        Invoke-GitChecked @('-C', $intDir, 'add', '-A', '--', $autopilot.logDir) | Out-Null
+        Invoke-GitChecked @('-C', $intDir, 'commit', '-q', '-m', "docs(autopilot): lessons of run $runId") | Out-Null
+        Invoke-GitChecked @('-C', $intDir, 'push', '-q', '-u', 'origin', $branch) | Out-Null
+        Write-Host "Lessons of run $runId written to $rel on $branch (committed and pushed)."
+    } else { Write-Host "Lessons of run $runId are unchanged ($rel on $branch)." }
+}
+
 function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRun, [bool]$wait) {
     $specs = @($target -split '[,\s]+' | Where-Object { $_ })
     if ($specs.Count -eq 0) { throw "Name at least one spec, e.g.: relay autopilot 004,007" }
@@ -3001,6 +3194,7 @@ switch ($Command) {
     'state'    { Invoke-RelayState $Branch ([bool]$Json) }
     'answer'   { Invoke-RelayAnswer $Target $Second $By $Branch }
     'spec-approve' { Invoke-RelaySpecApprove $Target $Decision $By }
+    'lessons'  { Invoke-RelayLessons $Branch $Run }
     'queue'    {
         $code = Invoke-RelayQueue $Target $Second $Branch
         if ($code) { exit $code }

@@ -90,7 +90,7 @@ which proposals are taken; agents never change their own setup unnoticed.
   - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
-### [ ] Task 2 - `relay lessons`: numbers and proposals
+### [x] Task 2 - `relay lessons`: numbers and proposals
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/agent-stub.ps1` (modify, only if the stub needs a lessons
@@ -126,19 +126,19 @@ which proposals are taken; agents never change their own setup unnoticed.
 - **Tests at:** `relay lessons` in `tests/smoke.ps1`.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] After a stub run with one check round and one review round,
+  - [x] After a stub run with one check round and one review round,
         `relay lessons` writes `LESSONS.md` with a `## Run` heading, the
         numbers (2 tasks with feedback or the counts the test set up) and the
         stub's lesson headings, and commits it on the integration branch
-  - [ ] After a stub run without feedback rounds, `relay lessons` starts no
+  - [x] After a stub run without feedback rounds, `relay lessons` starts no
         agent and `LESSONS.md` says `No feedback rounds in this run.`
-  - [ ] A stub answer without lesson headings ends up under
+  - [x] A stub answer without lesson headings ends up under
         `### Unparsed answer` and the exit code is 0
-  - [ ] Running the command twice for the same run replaces that run's
+  - [x] Running the command twice for the same run replaces that run's
         section instead of adding a second one
-  - [ ] `git status` in the integration worktree is clean after the command,
+  - [x] `git status` in the integration worktree is clean after the command,
         and the diff of its commit touches only files in `autopilot.logDir`
-  - [ ] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
+  - [x] `pwsh -File tests/smoke.ps1` passes; the Windows PowerShell 5.1 job in
         CI passes
 
 ### [ ] Task 3 - Lessons at the end of an autopilot run and in the pull request
@@ -248,3 +248,14 @@ which proposals are taken; agents never change their own setup unnoticed.
   kept (no feedback file is written then); the stop reason names the check.
   Smoke test green on Windows PowerShell 5.1, PowerShell 7 on Windows and
   Linux (CI run 48619157492).
+- Task 2 (2026-12-10): `relay lessons` also pushes its commit (the spec only
+  said "committed"), so the pull request shows it; it refuses while an
+  autopilot run holds the lock on the branch, an unknown `-Run` and a branch
+  without an integration branch. The instructions for the review role and
+  the feedback go into `.relay/lessons-input.md` in the integration worktree
+  instead of the prompt: a long prompt does not fit on a Windows command
+  line, and characters like `<` break `.cmd` shims. The file is removed
+  afterwards. The run's date in the heading comes from the run id. Text
+  before the first `### L` heading of an answer is dropped. The stub got a
+  lessons answer (`RELAY_STUB_LESSONS`). Smoke test green on all three
+  platforms (CI run 48621264024).
