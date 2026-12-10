@@ -45,6 +45,11 @@ End with a walkthrough for the human reviewer:
     cannot be met otherwise, keep the change minimal and cover it with a test.
   - an open question without a decision in an approved spec: follow its
     recommendation.
+  - the agent setup (AGENTS.md, `.claude/`, `.github/agents/`,
+    `.github/copilot-instructions.md`, `relay.config.json`, relay's scripts):
+    do not change it unless the task's **Files** list names the file. Propose
+    such a change in the spec's implementation notes instead; a person
+    decides.
   Explain each case in the spec's implementation notes and under **Decisions**
   in your final message.
 - Tests never call real network services: use fixtures, fakes or stubs.

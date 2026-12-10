@@ -346,6 +346,7 @@ try {
     $out = (& $relay autopilot 001 -DryRun 6>&1 | ForEach-Object { "$_" }) -join "`n"
     Check ($out -match '001 task 2: Second step') "autopilot -DryRun lists the open task ($out)"
     Check ($out -match 'feedback\.jsonl') 'autopilot -DryRun says that feedback is kept'
+    Check ($out -match 'Lessons at the end of the run: onFeedback') 'autopilot -DryRun names the lessons mode'
     Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot -DryRun starts no agent'
     $msg = Get-ThrownMessage { & $relay autopilot 001 -Branch main }
     Check ($msg -like '*never on main*') "autopilot refuses main ($msg)"
@@ -538,7 +539,8 @@ try {
     Check ($out -match 'stopped at task 1 of spec 007') "autopilot: stop reason shown ($out)"
     Check ($out -match 'compare/main\.\.\.autopilot') 'autopilot: compare link without a logged-in gh'
     $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
-    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*' }).Count -eq 3) 'autopilot: first review plus two feedback rounds'
+    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*' -and $_ -notlike '*lessons-input*' }).Count -eq 3) 'autopilot: first review plus two feedback rounds'
+    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*lessons-input*' }).Count -eq 1) 'autopilot: a stopped run asks for its lessons once'
     Check (@($agentLines | Where-Object { $_ -like 'copilot|build|*Apply*feedback*' -or $_ -like 'copilot|build|*apply the feedback*' }).Count -eq 2) 'autopilot: feedback goes to new build sessions'
     Check (Test-Path (Join-Path $tmp 'demo-007-t1')) 'autopilot: worktree kept after a stop'
     Invoke-Git fetch -q origin | Out-Null
@@ -588,7 +590,7 @@ try {
     # --- feedback of the rounds is kept (spec 006) -------------------------------------
     Write-Host ''
     Write-Host '# feedback records'
-    foreach ($n in @('090', '091')) {
+    foreach ($n in @('090', '091', '092', '093', '094', '095')) {
         $fbSpec = "# $n - Feedback`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Needs a round`n`n- **Files:** ``task1.txt`` (modify)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n"
         [System.IO.File]::WriteAllText((Join-Path $repo "docs/specs/$n-feedback.md"), $fbSpec, $utf8)
     }
@@ -596,7 +598,7 @@ try {
     Invoke-Git commit -q -m 'specs 090 and 091' | Out-Null
     Invoke-Git push -q | Out-Null
     $config = $savedConfig | ConvertFrom-Json
-    $config | Add-Member -NotePropertyName lessons -NotePropertyValue ([pscustomobject]@{ maxFeedbackChars = 20 }) -Force
+    $config | Add-Member -NotePropertyName lessons -NotePropertyValue ([pscustomobject]@{ maxFeedbackChars = 20; auto = 'never' }) -Force
     [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
     # The check fails once, then passes: one line of kind check, cut to 20 characters.
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
@@ -605,6 +607,7 @@ try {
     $env:RELAY_STUB_CHECK_ONCE = ''
     $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
     Check (@($agentLines | Where-Object { $_ -like 'copilot|build|*' }).Count -eq 2) 'feedback: the failing check starts a second build'
+    Check (@($agentLines | Where-Object { $_ -like '*lessons-input*' }).Count -eq 0) 'lessons auto never: no lessons agent after a feedback round'
     Invoke-Git fetch -q origin | Out-Null
     $fbLines = @(Invoke-Git show origin/ap-fb:docs/autopilot/feedback.jsonl | Where-Object { $_ })
     $fb = @($fbLines | ForEach-Object { $_ | ConvertFrom-Json })
@@ -667,6 +670,85 @@ try {
     Check ($msg -like '*not found*') "lessons: an unknown run is refused ($msg)"
     $msg = Get-ThrownMessage { & $relay lessons -Branch 'no-such-branch' }
     Check ($msg -like '*no integration branch*') "lessons: a missing branch is refused ($msg)"
+
+    # --- lessons at the end of a run, gate for the agent setup (spec 006) -----------------
+    Write-Host ''
+    Write-Host '# lessons in autopilot'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $env:RELAY_STUB_CHECK_ONCE = Join-Path $tmp 'check-once-092'
+    & $relay autopilot '092' -Branch 'ap-les' | Out-Null
+    $env:RELAY_STUB_CHECK_ONCE = ''
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*lessons-input*' }).Count -eq 1) 'autopilot lessons: asked once after a run with a feedback round'
+    Invoke-Git fetch -q origin | Out-Null
+    $lessonsText = (Invoke-Git show origin/ap-les:docs/autopilot/LESSONS.md) -join "`n"
+    Check ($lessonsText -match '(?m)^### L1 - Run the check' -and $lessonsText -match 'Feedback rounds: 1 \(check 1, review 0\)') "autopilot lessons: LESSONS.md on the integration branch ($lessonsText)"
+    $prText = (Invoke-Git show origin/ap-les:docs/autopilot/PULL_REQUEST.md) -join "`n"
+    Check ($prText -match '<!-- relay:lessons -->' -and $prText -match '\*\*L1 - Run the check before handing over\*\*' -and $prText -match '  - Kind: rule' -and $prText -match 'Nothing here is applied automatically') "autopilot lessons: a lessons block in the pull request text ($prText)"
+    $pushes = @(Invoke-Git -C $origin reflog show --format=%H 'refs/heads/ap-les').Count
+    Check ($pushes -eq 1) "autopilot lessons: they go out with the run's last push ($pushes)"
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay autopilot '093' -Branch 'ap-les' | Out-Null
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like '*lessons-input*' }).Count -eq 0) 'autopilot lessons: no agent after a run without feedback rounds'
+    Invoke-Git fetch -q origin | Out-Null
+    $lessonsText = (Invoke-Git show origin/ap-les:docs/autopilot/LESSONS.md) -join "`n"
+    Check (([regex]::Matches($lessonsText, '(?m)^## Run ')).Count -eq 1) 'autopilot lessons: no section for a run without feedback rounds'
+    # A failing lessons agent never fails the run.
+    $env:RELAY_STUB_CHECK_ONCE = Join-Path $tmp 'check-once-094'
+    $env:RELAY_STUB_LESSONS = 'fail'
+    $msg = Get-ThrownMessage { & $relay autopilot '094' -Branch 'ap-lesfail' 3>&1 6>&1 }
+    $env:RELAY_STUB_CHECK_ONCE = ''; $env:RELAY_STUB_LESSONS = ''
+    Check ($msg -eq '') "autopilot lessons: a failing lessons agent does not fail the run ($msg)"
+    Invoke-Git fetch -q origin | Out-Null
+    $apQuestions = (Invoke-Git show origin/ap-lesfail:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($apQuestions -match 'lessons: failed') "autopilot lessons: the failure is in QUESTIONS.md ($apQuestions)"
+    $subjects = (Invoke-Git log --format=%s origin/ap-lesfail) -join "`n"
+    Check ($subjects -match 'Needs a round \(spec 094, task 1\)') 'autopilot lessons: the task shipped although the lessons failed'
+    # An unknown mode stops the run before any agent starts.
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName lessons -NotePropertyValue ([pscustomobject]@{ auto = 'sometimes' }) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $msg = Get-ThrownMessage { & $relay autopilot '095' -Branch 'ap-lesbad' }
+    Check ($msg -like '*onFeedback, always, never*') "autopilot refuses an unknown lessons mode ($msg)"
+    Check (@(Get-Content $env:RELAY_STUB_LOG).Count -eq $before) 'autopilot: no agent with an unknown lessons mode'
+
+    # The gate for the agent setup, with the gates of the generic preset.
+    $presetsOk = $true
+    foreach ($presetFile in @(Get-ChildItem (Join-Path $relayRoot 'presets') -Filter '*.json')) {
+        $preset = Read-Text $presetFile.FullName | ConvertFrom-Json
+        if (@($preset.gates | Where-Object { $_.name -eq 'agent-setup' }).Count -ne 1) { $presetsOk = $false }
+    }
+    Check $presetsOk 'presets: every preset has one agent-setup gate'
+    $generic = Read-Text (Join-Path $relayRoot 'presets/generic.json') | ConvertFrom-Json
+    $config = $savedConfig | ConvertFrom-Json
+    $config | Add-Member -NotePropertyName gates -NotePropertyValue @($generic.gates) -Force
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& $psExe -NoProfile -File $relay doctor 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $env:RELAY_STUB_MOVE = 'AGENTS.md|AGENTS-moved.md'
+        & $psExe -NoProfile -File $relay autopilot 095 -Branch 'ap-gate' 2>&1 | Out-Null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap; $env:RELAY_STUB_MOVE = '' }
+    Check ($out -match 'gates cover the agent setup') "doctor: the generic preset covers the agent setup ($out)"
+    Check ($code -eq 3) "gate agent-setup: a task that changes AGENTS.md waits (exit code $code)"
+    Invoke-Git fetch -q origin | Out-Null
+    $apQuestions = (Invoke-Git show origin/ap-gate:docs/autopilot/QUESTIONS.md) -join "`n"
+    Check ($apQuestions -match '095-t1: gate agent-setup') "gate agent-setup: recorded in QUESTIONS.md ($apQuestions)"
+    # Approved, the kept task ships (and nothing waits at a gate for the tests below).
+    & $relay approve '095-t1' -By 'smoke' | Out-Null
+    & $relay autopilot '095' -Branch 'ap-gate' | Out-Null
+    Invoke-Git fetch -q origin | Out-Null
+    $subjects = (Invoke-Git log --format=%s origin/ap-gate) -join "`n"
+    Check ($subjects -match 'Needs a round \(spec 095, task 1\)') 'gate agent-setup: the approved task ships'
+    $config.gates = @([pscustomobject]@{ name = 'other'; paths = @('nothing.txt') })
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), $utf8)
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $out = (& $psExe -NoProfile -File $relay doctor 2>&1 | ForEach-Object { "$_" }) -join "`n" } finally { $ErrorActionPreference = $oldEap }
+    Check ($out -match 'WARN\s+no gate covers the agent setup') "doctor warns when no gate covers the agent setup ($out)"
+    [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
     # --- queue ----------------------------------------------------------------------
     Write-Host ''

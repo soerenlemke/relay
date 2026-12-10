@@ -306,6 +306,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 dashboard -Out .relay/dashboard.html  # the same and more as one HTML page
 .\scripts\relay.ps1 log                                 # what the agents did (with -Log)
 .\scripts\relay.ps1 retro                               # improve the agent setup
+.\scripts\relay.ps1 lessons -Branch mvp [-Run id]        # what an autopilot run's feedback rounds teach (proposals, nothing applied)
 .\scripts\relay.ps1 queue add '004,007' -Branch mvp       # server mode: queue a run (queue, queue run, queue remove <id>)
 .\scripts\relay.ps1 approve 004-t2 [-By name]             # open a gate that waits for a person
 .\scripts\relay.ps1 answer 004-t2 "text" [-By name]       # answer an open question
