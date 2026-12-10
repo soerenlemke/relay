@@ -1,6 +1,6 @@
 # 006 - Lessons: learn from the feedback rounds of unattended runs
 
-**Status:** draft
+**Status:** approved (2026-12-10, by the maintainer in chat: all open questions with their recommendations)
 **Research note:** docs/research/006-lessons.md
 
 ## Goal
@@ -211,6 +211,8 @@ which proposals are taken; agents never change their own setup unnoticed.
 
 ## Open questions
 
+- **Decided (2026-12-10):** all with their recommendations. The first
+  question is answered by the data in the research note: build it.
 - **Is this worth building now?** The research note has no data from a real
   run. Recommendation: before approving, count the tasks with `rounds > 0`
   in the `runs.jsonl` of the last real project; build this spec only if they

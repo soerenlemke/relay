@@ -2,8 +2,8 @@
 
 As of 2026-12-10. Sources: Mitchell Hashimoto's writing and interviews on how
 he works with agents, a report on how his company Superlogical works, and a
-reading of relay at commit 6fc1d39. No new real run was looked at for this
-note; see "What this note does not show".
+reading of relay at commit 6fc1d39. The task log of one real project was counted afterwards; see
+"What a real project shows".
 
 ## What others do
 
@@ -68,10 +68,30 @@ it" is missing in unattended runs, which is where most tasks are built.
 - **Cost.** One more model call per run. It must respect the budget and never
   fail a run that built everything.
 
+## What a real project shows
+
+Checked on 2026-12-10 after the first draft: the task log of the TypeScript
+web app from specs 001 and 002 (`docs/mvp/PROTOKOLL.md` on its `mvp` branch,
+6 to 10 December 2026, written by the shell copy of the relay loop, so there
+is no `runs.jsonl`).
+
+- About 338 log lines, nearly all of them one task each.
+- At least 42 of them (12 %) name a correction round after the review: 35
+  "after one round", 6 "small rework", 1 other wording. A looser search for
+  any mention of a round or rework finds 110 lines (33 %), so the real share
+  is somewhere in between.
+- 4 lines name two or more rounds.
+- The log says that a round happened and what the task ended up doing. It
+  never says what the review or the failing check complained about. Tests are
+  mentioned most often in the notes of tasks with a round (23 lines), then
+  end-to-end tests (11) and deviations from the spec (8), but that is the
+  wording of the result, not of the feedback.
+
+So rounds are common enough to matter, and the feedback itself is lost, which
+is exactly what Task 1 of the spec changes.
+
 ## What this note does not show
 
-relay's features so far came from real runs (CONTRIBUTING.md). This note is
-based on outside sources and on reading the code. Before building, check the
-`runs.jsonl` of the last real project: how many tasks had `rounds > 0`, and
-would their feedback have pointed at repeatable causes? If almost no task
-needs a second round, this spec is not worth building yet.
+Whether the lost feedback had repeatable causes. The log cannot answer that.
+The first real run after Task 1 can: read its `feedback.jsonl` before judging
+how useful the lessons step of Tasks 2 and 3 is.
