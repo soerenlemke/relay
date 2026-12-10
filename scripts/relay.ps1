@@ -129,6 +129,15 @@ if ($config.dashboard) {
     }
     if ($config.dashboard.files) { $dashboard.files = @($config.dashboard.files | Where-Object { $_ }) }
 }
+# Lessons (docs/specs/006-lessons.md): the feedback of every round of an
+# unattended task is kept in <logDir>/feedback.jsonl, cut to maxFeedbackChars.
+$lessons = @{ keepFeedback = $true; maxFeedbackChars = 4000; auto = 'onFeedback'; maxLessons = 7 }
+if ($config.lessons) {
+    if ($null -ne $config.lessons.keepFeedback) { $lessons.keepFeedback = [bool]$config.lessons.keepFeedback }
+    foreach ($key in @('maxFeedbackChars', 'auto', 'maxLessons')) {
+        if ($config.lessons.$key) { $lessons[$key] = $config.lessons.$key }
+    }
+}
 # True while autopilot runs: agents get no chance to ask anybody.
 $script:unattended = $false
 # Exit code of an autopilot run that ends early on purpose: 3 = waiting at a
@@ -1406,6 +1415,39 @@ function Enter-AutopilotLock([string]$branch, [bool]$wait) {
 # One JSON line per task in <logDir>/runs.jsonl on the integration branch:
 # time, builds, rounds, models, gates, result, and cost and tokens where the
 # agent reports them (Claude Code JSON output); others leave them null.
+# Keeps one feedback round of an unattended task as a JSON line in $file
+# (the task's .relay/feedback-pending.jsonl). The lines reach feedback.jsonl
+# in the log folder when the task ships or stops (Move-FeedbackRecords), at
+# the same moments as its run record, so a kept worktree never holds
+# committed lines twice.
+function Add-FeedbackRecord([string]$file, [string]$spec, [int]$task, [int]$round, [string]$kind, [string]$command, [string]$text) {
+    if (-not $lessons.keepFeedback) { return }
+    $body = ([string]$text).Trim()
+    $max = [int]$lessons.maxFeedbackChars
+    if ($max -gt 0 -and $body.Length -gt $max) { $body = $body.Substring(0, $max) + ' [cut]' }
+    $record = [pscustomobject][ordered]@{
+        run = $script:runId; branch = $script:runBranch; spec = $spec; task = $task; round = $round
+        kind = $kind; command = $command; time = (Get-Date).ToString('o'); text = $body
+    }
+    $line = (ConvertTo-Json -InputObject $record -Compress -Depth 3) + "`n"
+    [System.IO.File]::AppendAllText($file, $line, (New-Object System.Text.UTF8Encoding $false))
+}
+
+# Appends the kept feedback lines of a task to feedback.jsonl in the log
+# folder of $dir (the task worktree when it ships, the integration worktree
+# when it stops) and removes the pending file.
+function Move-FeedbackRecords([string]$file, [string]$dir) {
+    if (-not $file -or -not (Test-Path $file)) { return }
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $text = [System.IO.File]::ReadAllText($file, $enc)
+    if ($text.Trim()) {
+        $folder = Join-Path $dir $autopilot.logDir
+        if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+        [System.IO.File]::AppendAllText((Join-Path $folder 'feedback.jsonl'), $text.TrimEnd() + "`n", $enc)
+    }
+    Remove-Item -Force $file
+}
+
 function Add-RunRecord([string]$dir, [string]$result, [string]$reason = '') {
     $rec = $script:taskRec
     if (-not $rec) { return }
@@ -1465,6 +1507,9 @@ function Stop-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [string]
     Add-AutopilotLine $intDir 'QUESTIONS.md' 'Autopilot questions' $line
     $result = 'stopped'; if ($code -eq 3) { $result = 'gate' }
     Add-RunRecord $intDir $result $reason
+    # A stopped task's feedback goes to the integration branch now; a task at
+    # a gate keeps it in its worktree and commits it when it ships.
+    if ($code -ne 3 -and $worktree) { Move-FeedbackRecords (Join-Path (Join-Path $worktree '.relay') 'feedback-pending.jsonl') $intDir }
     $hint = ''
     if ($code -eq 3) { $hint = " Approve: comment '/relay approve $spec-t$task' or run relay approve $spec-t$task." }
     Send-RelayMessage $branch (($line -replace '^- ', '') + $hint)
@@ -1920,6 +1965,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     $scratch = Join-Path $worktree '.relay'
     if (-not (Test-Path $scratch)) { New-Item -ItemType Directory -Path $scratch -Force | Out-Null }
     $feedbackFile = Join-Path $scratch 'feedback.md'
+    $pendingFeedback = Join-Path $scratch 'feedback-pending.jsonl'
     $enc = New-Object System.Text.UTF8Encoding $false
     $model = ''
     if (Get-Command Get-TaskModel -ErrorAction SilentlyContinue) { $model = Get-TaskModel $specFile $task }
@@ -1944,7 +1990,9 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
                     Stop-AutopilotTask $spec $task $intDir $branch $worktree "'$($checks.command)' still fails after $round feedback round(s)"
                 }
                 $round++; $script:taskRec.rounds = $round
-                [System.IO.File]::WriteAllText($feedbackFile, "The check '$($checks.command)' failed. Fix it. Last lines of its output:`n`n$($checks.tail)`n", $enc)
+                $checkFeedback = "The check '$($checks.command)' failed. Fix it. Last lines of its output:`n`n$($checks.tail)`n"
+                [System.IO.File]::WriteAllText($feedbackFile, $checkFeedback, $enc)
+                Add-FeedbackRecord $pendingFeedback $spec $task $round 'check' ([string]$checks.command) $checkFeedback
                 continue
             }
         }
@@ -1971,6 +2019,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
         $feedback = $text
         if ($at -ge 0) { $feedback = $text.Substring($at) }
         [System.IO.File]::WriteAllText($feedbackFile, $feedback + "`n", $enc)
+        Add-FeedbackRecord $pendingFeedback $spec $task $round 'review' '' $feedback
         $needBuild = $true
     }
 
@@ -2005,6 +2054,7 @@ function Invoke-AutopilotTask([string]$spec, [int]$task, [string]$intDir, [strin
     if ($approved) { $note += ", gate $((@($pendingGates[$key].gates) | ForEach-Object { $_.name }) -join ', ') approved by $($approved.by)" }
     Add-AutopilotLine $worktree 'LOG.md' 'Autopilot log' $note
     Add-RunRecord $worktree 'shipped'
+    Move-FeedbackRecords $pendingFeedback $worktree
     if (Test-Path $scratch) { Remove-Item -Recurse -Force $scratch }
     Invoke-GitChecked @('-C', $worktree, 'add', '-A') | Out-Null
     Invoke-GitChecked @('-C', $worktree, 'commit', '-q', '-m', $message) | Out-Null
@@ -2156,6 +2206,8 @@ function Invoke-RelayAutopilot([string]$target, [string]$branchArg, [bool]$dryRu
             }
         }
         Write-Host "Per task: build, checks, review, up to $($autopilot.maxRounds) feedback round(s), commit to $branch. Push: $($autopilot.push)."
+        if ($lessons.keepFeedback) { Write-Host "The feedback of each round is kept in $($autopilot.logDir)/feedback.jsonl (lessons.keepFeedback)." }
+        else { Write-Host "The feedback of the rounds is not kept (lessons.keepFeedback is false)." }
         $held = Read-AutopilotLock (Get-AutopilotLockPath $branch)
         if (Test-AutopilotLockActive $held) { Write-Host "Another run holds the lock on $branch since $($held.started) (pid $($held.pid))." }
         else { Write-Host "No other run holds the lock on $branch." }
