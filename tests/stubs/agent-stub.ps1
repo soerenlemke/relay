@@ -49,6 +49,23 @@ if ($oneShot -and $prompt -match 'to (docs/\.relay-pr-body\.md)') {
     exit 0
 }
 
+# One-shot lessons job (spec 006): the input file must be there.
+# RELAY_STUB_LESSONS=none answers "No lessons.", =bad gives no lesson
+# heading, =fail exits with an error.
+if ($oneShot -and $role -eq 'review' -and $prompt -match 'lessons-input') {
+    if ($env:RELAY_STUB_LESSONS -eq 'fail') { Write-Output 'stub lessons failure'; exit 1 }
+    if (-not (Test-Path (Join-Path (Get-Location) '.relay/lessons-input.md'))) { Write-Output 'no lessons input file'; exit 1 }
+    $answer = "Here are the lessons.`n`n### L1 - Run the check before handing over`n`n- **Seen in:** 090-t1 (1)`n- **Kind:** rule`n- **Change:** AGENTS.md: run the test command before you finish.`n- **Why:** the first build failed the check."
+    if ($env:RELAY_STUB_LESSONS -eq 'none') { $answer = 'No lessons.' }
+    elseif ($env:RELAY_STUB_LESSONS -eq 'bad') { $answer = 'I have some thoughts.' }
+    $fmt = [array]::IndexOf($cliArgs, '--output-format')
+    if ($Tool -eq 'claude' -and $fmt -ge 0 -and $cliArgs[$fmt + 1] -eq 'json') {
+        $obj = [pscustomobject]@{ type = 'result'; result = $answer; total_cost_usd = 0.01; usage = [pscustomobject]@{ input_tokens = 100; output_tokens = 20; cache_read_input_tokens = 5 } }
+        Write-Output (ConvertTo-Json -InputObject $obj -Compress)
+    } else { Write-Output $answer }
+    exit 0
+}
+
 # One-shot review in autopilot: answer with a verdict line.
 # RELAY_STUB_VERDICT=changes asks for changes, =none gives no verdict.
 # RELAY_STUB_CHANGES_SPEC=007 asks for changes only when the prompt names that spec.

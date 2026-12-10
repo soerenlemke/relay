@@ -627,6 +627,47 @@ try {
     Check ($msg -ne '') 'feedback off: no feedback.jsonl with keepFeedback false'
     [System.IO.File]::WriteAllText($configPath, $savedConfig, $utf8)
 
+    # --- relay lessons (spec 006) --------------------------------------------------------
+    Write-Host ''
+    Write-Host '# lessons'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $out = (& $relay lessons -Branch 'ap-fb' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'claude|review|*lessons-input*' }).Count -eq 1) "lessons: the review role is asked once ($out)"
+    Invoke-Git fetch -q origin | Out-Null
+    $lessonsText = (Invoke-Git show origin/ap-fb:docs/autopilot/LESSONS.md) -join "`n"
+    Check ($lessonsText -match '(?m)^## Run \S+ \(\d{4}-\d{2}-\d{2}\)$') "lessons: a section for the run ($lessonsText)"
+    Check ($lessonsText -match 'Tasks: 1 \(shipped 1, stopped 0, at a gate 0\)' -and $lessonsText -match 'Tasks with feedback rounds: 1' -and $lessonsText -match 'Feedback rounds: 1 \(check 1, review 0\)' -and $lessonsText -match "'checkcmd test' \(1\)") 'lessons: the numbers of the run'
+    Check ($lessonsText -match '(?m)^### L1 - Run the check' -and $lessonsText -notmatch 'Here are the lessons') 'lessons: the lesson headings of the answer, without its preamble'
+    $subject = (Invoke-Git log -1 --format=%s origin/ap-fb | Select-Object -First 1)
+    Check ($subject -like 'docs(autopilot): lessons of run *') "lessons: committed and pushed on the integration branch ($subject)"
+    $touched = @(Invoke-Git show --name-only --format= origin/ap-fb | Where-Object { $_ })
+    Check ($touched.Count -ge 1 -and @($touched | Where-Object { $_ -notlike 'docs/autopilot/*' }).Count -eq 0) "lessons: the commit touches only the log folder ($($touched -join ' '))"
+    $fbDir = Join-Path $tmp 'demo-ap-fb'
+    Check (-not ((Invoke-Git -C $fbDir status --porcelain) -join '').Trim()) 'lessons: the integration worktree is clean'
+    Check (-not (Test-Path (Join-Path $fbDir '.relay/lessons-input.md'))) 'lessons: the input file is removed'
+    # An answer without lesson headings is kept; the section is replaced, not added.
+    $env:RELAY_STUB_LESSONS = 'bad'
+    $msg = Get-ThrownMessage { & $relay lessons -Branch 'ap-fb' 3>&1 6>&1 }
+    $env:RELAY_STUB_LESSONS = ''
+    Check ($msg -eq '') "lessons: an unparsed answer is no error ($msg)"
+    Invoke-Git fetch -q origin | Out-Null
+    $lessonsText = (Invoke-Git show origin/ap-fb:docs/autopilot/LESSONS.md) -join "`n"
+    Check ($lessonsText -match '### Unparsed answer' -and $lessonsText -match 'I have some thoughts') 'lessons: an answer without headings goes under Unparsed answer'
+    Check (([regex]::Matches($lessonsText, '(?m)^## Run ')).Count -eq 1) 'lessons: a second call replaces the section of the run'
+    # A run without feedback rounds: numbers only, no agent.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $relay lessons -Branch 'ap-task' | Out-Null
+    $agentLines = @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before)
+    Check (@($agentLines | Where-Object { $_ -like 'copilot|*' -or $_ -like 'claude|*' }).Count -eq 0) 'lessons: no agent without feedback rounds'
+    Invoke-Git fetch -q origin | Out-Null
+    $lessonsText = (Invoke-Git show origin/ap-task:docs/autopilot/LESSONS.md) -join "`n"
+    Check ($lessonsText -match 'No feedback rounds in this run\.' -and $lessonsText -match 'Tasks: 3 \(shipped 3') "lessons: a run without rounds gets numbers only ($lessonsText)"
+    $msg = Get-ThrownMessage { & $relay lessons -Branch 'ap-fb' -Run 'nope' }
+    Check ($msg -like '*not found*') "lessons: an unknown run is refused ($msg)"
+    $msg = Get-ThrownMessage { & $relay lessons -Branch 'no-such-branch' }
+    Check ($msg -like '*no integration branch*') "lessons: a missing branch is refused ($msg)"
+
     # --- queue ----------------------------------------------------------------------
     Write-Host ''
     Write-Host '# queue'
