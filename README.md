@@ -118,7 +118,8 @@ Running `install.ps1` again updates the managed files and keeps your config.
   "dashboard": { "branch": "", "files": [], "lines": 15, "refreshSeconds": 0 },
   "gates": [{ "name": "dependencies", "paths": ["package.json", "package-lock.json"] }],
   "budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 },
-  "notify": { "command": "", "answerHours": 12, "maintainers": [] }
+  "notify": { "command": "", "answerHours": 12, "maintainers": [] },
+  "intake": { "sources": [] }
 }
 ```
 
@@ -175,6 +176,10 @@ Running `install.ps1` again updates the managed files and keeps your config.
   a question channel). `notify.maintainers` (default: the repository owner):
   GitHub logins whose `/relay` comments in a job's issue count. See
   [docs/AUTOPILOT.md](docs/AUTOPILOT.md#question-channel).
+- `intake` (default: no source, so nothing happens): unattended research
+  from tickets. `sources` names where the tickets come from (GitHub issues
+  with a label); the other keys (`mode`, `output`, `writeBack`, `web` and
+  more) are in [docs/INTAKE.md](docs/INTAKE.md#configuration).
 
 After changing `commands`, Claude models or `skills`, run `install.ps1` again
 so `AGENTS.md` and the agent files pick it up.
@@ -313,6 +318,7 @@ Copilot sessions are also saved as Markdown with `--share` next to the logs.
 .\scripts\relay.ps1 spec-approve 007 -Decision "..." [-By "Name <mail>"]   # approve a draft spec on main
 .\scripts\relay.ps1 stop [-Clear]                         # emergency stop before the next task
 .\scripts\relay.ps1 state -Json                           # the state as JSON (for the board)
+.\scripts\relay.ps1 intake run [-Ticket issues:11] [-DryRun]  # research the tickets marked for it, unattended (intake: list them)
 ```
 
 Options of these commands: `-By` (default: `git config user.name`) names the
@@ -324,7 +330,10 @@ at a budget or the stop switch. Server mode is described in
 
 See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full workflow and single steps.
 For unattended runs on an integration branch (`relay autopilot`), see
-[docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental).
+[docs/AUTOPILOT.md](docs/AUTOPILOT.md) (experimental). For unattended research
+from tickets (`relay intake`: a GitHub issue with a label becomes a research
+note and a draft spec overnight), see [docs/INTAKE.md](docs/INTAKE.md)
+(experimental).
 
 **relay board.** `board/` is an optional web service for teams: the state
 live in the browser (runs, queue, specs, gates, questions, results) and every

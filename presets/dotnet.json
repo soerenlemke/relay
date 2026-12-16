@@ -57,6 +57,7 @@
     "lines": 15,
     "refreshSeconds": 0
   },
+  "intake": { "sources": [] },
   "budget": { "maxTasks": 30, "maxMinutes": 600, "maxPushes": 20, "maxCostUsd": 0 },
   "gates": [
     { "name": "agent-setup", "paths": ["AGENTS.md", ".claude/**", ".github/agents/**", ".github/copilot-instructions.md", "relay.config.json", "scripts/relay.ps1", "scripts/relay-hook.ps1"] },

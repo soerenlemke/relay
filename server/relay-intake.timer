@@ -1,0 +1,13 @@
+# Runs relay-intake.service every evening at 21:00 (see docs/INTAKE.md).
+
+[Unit]
+Description=relay intake run every evening
+
+[Timer]
+OnCalendar=*-*-* 21:00:00
+# A run missed while the server was off is not repeated.
+Persistent=false
+Unit=relay-intake.service
+
+[Install]
+WantedBy=timers.target

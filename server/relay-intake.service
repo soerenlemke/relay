@@ -1,0 +1,27 @@
+# relay ticket intake: researches the tickets marked for research, one run
+# per evening. Started by relay-intake.timer; relay's lock keeps it apart
+# from relay-queue.service (they never work at the same time).
+# Install: see server/README.md and docs/INTAKE.md.
+
+[Unit]
+Description=relay intake run (research from tickets)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# 1 = a ticket failed (it is retried or reported), 4 = stop switch or time
+# limit: expected ends.
+SuccessExitStatus=1 4
+# The hard stop for a hung agent call; intake.maxMinutes is checked only
+# between tickets.
+TimeoutStartSec=6h
+# One container per run: only the work folder is mounted, no Docker socket,
+# no capabilities, secrets from the env file (readable by root only); --init
+# reaps processes the agents leave behind.
+ExecStart=/usr/bin/docker run --rm --name relay-intake --init \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/relay/relay.env \
+  -v /srv/relay:/work \
+  relay-runner intake run

@@ -82,6 +82,20 @@ Builds all open tasks of approved specs without you on an integration branch,
 with checks, review verdicts and feedback rounds, and keeps a draft pull
 request to main. See [AUTOPILOT.md](AUTOPILOT.md).
 
+## Unattended research: intake
+
+```powershell
+.\scripts\relay.ps1 intake                          # the tickets marked for research
+.\scripts\relay.ps1 intake run -Ticket issues:11    # research one now
+.\scripts\relay.ps1 intake run                      # all open ones (a timer calls this in the evening)
+```
+
+A GitHub issue with the label `relay-research` becomes a research note and a
+draft spec on its own branch, with a draft pull request, without you. The
+spec stays a draft until you approve it; nothing is built before that. Add a
+source to `intake.sources` in `relay.config.json` first. See
+[INTAKE.md](INTAKE.md) (in the relay repository).
+
 ## On a server: queue, gates, questions
 
 ```powershell

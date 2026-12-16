@@ -31,6 +31,7 @@ without items is `[]`.
 | `commits` | Commit[] | The last 30 commits of `logBranch`, newest first. |
 | `ci` | CiRun[] or null | The last 5 CI runs of `branch`; `null` without a logged-in GitHub CLI. |
 | `pr` | object or null | `{ "url": ... }` of the pull request from `branch`, when the GitHub CLI knows one. |
+| `intake` | Ticket[] | Tickets that `relay intake` has dealt with (`.relay/intake.json`). `[]` without intake. |
 
 ## Lock
 
@@ -121,3 +122,18 @@ when the subject ends with "(spec 004, task 2)", else `null`.
 
 `created`, `status`, `conclusion` ('' while running), `sha` (7 characters),
 `title`.
+
+## Ticket
+
+One ticket of `relay intake` (docs/INTAKE.md).
+
+| Field | Meaning |
+| --- | --- |
+| `key` | `<source>:<id>`, e.g. "issues:11". |
+| `state` | `researched`, `failed` or `skipped`. |
+| `title` | Title of the ticket when it was researched. |
+| `spec` | Number of the research note and draft spec, e.g. "012" ('' when it failed). |
+| `branch` | Research branch ('' when it failed or the note went to the ticket as a comment). |
+| `pr` | URL of the draft pull request, or the compare link ('' without). |
+| `reason` | Why it failed ('' otherwise). |
+| `time` | When relay last worked on it. |
