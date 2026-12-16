@@ -160,6 +160,11 @@ stop, and every task leaves a record. The setup of a server (container,
 systemd timer, secrets) is in [server/README.md](../server/README.md); the
 live board for a team is in [BOARD.md](BOARD.md).
 
+Ticket intake ([INTAKE.md](INTAKE.md)) has its own timer. Intake and
+`queue run` never work at the same time on one machine: they share the
+agent's usage limit and the main folder. Each starts nothing while the other
+holds its lock, and the branch name `intake` is reserved for intake's lock.
+
 ### What stays with a person
 
 - **Approve the spec**: only approved specs are built (`**Status:**

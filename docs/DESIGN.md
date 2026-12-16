@@ -77,3 +77,7 @@
 - [x] Lessons: feedback rounds kept (`feedback.jsonl`), `relay lessons`,
   lessons at the end of an autopilot run and in the pull request, gate
   `agent-setup` (spec 006)
+- [x] `relay intake`: unattended research from tickets (GitHub issues with
+  a label) into draft specs ([INTAKE.md](INTAKE.md), spec 007); real-run
+  check with Copilot CLI open
+- [ ] Ticket sources Jira and a command (spec 008)

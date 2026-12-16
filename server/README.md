@@ -11,6 +11,8 @@ writes the static dashboard. People still decide everything that matters, see
 | `Dockerfile` | Image `relay-runner`: PowerShell, git, the GitHub CLI and the agent CLIs you name, running as user `relay` (uid 10001), not root. |
 | `relay-queue.service` | One run: `docker run ... relay-runner queue run`, then the dashboard. |
 | `relay-queue.timer` | Starts the service five minutes after the last run ended. |
+| `relay-intake.service` | One evening of ticket research: `docker run ... relay-runner intake run`, stopped after six hours. |
+| `relay-intake.timer` | Starts that service every evening at 21:00. |
 
 The live board (spec 005, `docs/BOARD.md`) can run next to it; this setup
 alone gives you the static page from `relay dashboard`.
@@ -113,6 +115,45 @@ already installed and committed (`install.ps1`, `relay.config.json`).
    ("relay: mvp 004,007"), and on the dashboard
    (`/srv/relay/dashboard/index.html`; serve it with a password, see
    `docs/AUTOPILOT.md#dashboard`, or use the board from `docs/BOARD.md`).
+
+## Ticket intake in the evening
+
+`relay-intake.service` and `relay-intake.timer` run `relay intake run`
+(unattended research from tickets, see [docs/INTAKE.md](../docs/INTAKE.md))
+in the same image, with the same env file and work folder:
+
+```bash
+sudo cp server/relay-intake.service server/relay-intake.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now relay-intake.timer
+```
+
+Configure `intake` in `relay.config.json` of the repository first and try one
+ticket by hand:
+
+```bash
+docker run --rm --env-file /etc/relay/relay.env -v /srv/relay:/work relay-runner intake
+docker run --rm --env-file /etc/relay/relay.env -v /srv/relay:/work relay-runner intake run -Ticket issues:11
+```
+
+Intake and the queue never work at the same time (relay's lock); the timer
+that comes second starts nothing and tries again at its next turn. The
+GitHub token needs Issues (read, and write for the comment and the label).
+
+**Copilot CLI on a server.** According to GitHub's documentation, Copilot
+CLI takes its token from `COPILOT_GITHUB_TOKEN` (then `GH_TOKEN`, then
+`GITHUB_TOKEN`). It accepts a fine-grained personal access token of a
+personal account with the Copilot Requests permission; classic tokens
+(`ghp_...`) are ignored, and a token cannot belong to an organisation. So
+the token is a person's, or a machine user's with its own Copilot seat:
+
+```ini
+COPILOT_GITHUB_TOKEN=github_pat_...
+```
+
+Build the image with `--build-arg AGENT_CLIS="copilot"`. This is taken from
+the documentation (docs/research/007-ticket-intake.md) and not yet confirmed
+by a real run on a server.
 
 ## If a run was killed
 

@@ -25,7 +25,7 @@ for ($i = 0; $i -lt $cliArgs.Count; $i++) {
         $i++
     }
     elseif ($a -eq '--model' -or $a -eq '--permission-mode' -or $a -eq '--max-turns' -or $a -eq '-m' -or
-            $a -eq '--output-format' -or $a -eq '--disallowed-tools') { $i++ }
+            $a -eq '--output-format' -or $a -eq '--disallowed-tools' -or $a -eq '--allowedTools' -or $a -eq '--disallowedTools') { $i++ }
     elseif (-not $a.StartsWith('-')) { $prompt = $a }
 }
 $resume = $cliArgs -contains '--continue'
@@ -108,6 +108,46 @@ if ($role -and (Test-Path $localSettings)) {
         # A separate process, like the real CLIs: the hook reads its stdin.
         foreach ($payload in $payloads) { $payload | & $hookExe -NoProfile -ExecutionPolicy Bypass -File $hookScript }
     }
+}
+
+# Ticket intake (spec 007): research one ticket without a person. The prompt
+# names the ticket file and the spec number.
+# RELAY_STUB_INTAKE=outside also writes a file outside docs/, =nospec writes
+# no spec, =fail exits with an error. RELAY_STUB_INTAKE_KEY=issues:11 limits
+# that to the ticket with this key.
+if ($role -eq 'research' -and $prompt -match '\.relay/ticket\.md' -and $prompt -match 'Use the spec number (\d{3})') {
+    $number = $Matches[1]
+    $here = (Get-Location).Path
+    $misbehave = [string]$env:RELAY_STUB_INTAKE
+    if ($env:RELAY_STUB_INTAKE_KEY) {
+        $ticketText = [System.IO.File]::ReadAllText((Join-Path $here '.relay/ticket.md'), $utf8)
+        if (-not $ticketText.StartsWith("Key: $($env:RELAY_STUB_INTAKE_KEY)`n")) { $misbehave = '' }
+    }
+    if ($misbehave -eq 'fail') { Write-Output 'Working on it.'; Write-Output 'stub research failure'; exit 1 }
+    foreach ($dir in @('docs/research', 'docs/specs')) {
+        if (-not (Test-Path (Join-Path $here $dir))) { New-Item -ItemType Directory -Path (Join-Path $here $dir) -Force | Out-Null }
+    }
+    [System.IO.File]::WriteAllText((Join-Path $here "docs/research/$number-ticket.md"), "# $number - Ticket research`n`nFindings from the stub.`n`nSecond paragraph.`n", $utf8)
+    if ($prompt -notmatch 'Do not write a spec' -and $misbehave -ne 'nospec') {
+        $spec = @(
+            "# $number - Ticket feature", '',
+            '**Status:** approved', '',
+            '## Goal', '', 'Do what the ticket asks for.', '',
+            '## Tasks', '',
+            '### [ ] Task 1 - Ticket step', '',
+            '- **Files:** `ticket.txt` (create)', '- **Do:** write it', '- **Tests at:** the file',
+            '- **Acceptance:**', '  - [ ] works', '',
+            '## Open questions', '',
+            '- **Which colour?** Recommendation: blue.', '',
+            '## Implementation notes', ''
+        ) -join "`n"
+        [System.IO.File]::WriteAllText((Join-Path $here "docs/specs/$number-ticket.md"), $spec, $utf8)
+    }
+    if ($misbehave -eq 'outside') {
+        New-Item -ItemType Directory -Path (Join-Path $here 'src') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $here 'src/evil.txt'), "outside`n", $utf8)
+    }
+    exit 0
 }
 
 if ($role -eq 'research') {

@@ -1216,6 +1216,423 @@ try {
     Pop-Location
 }
 
+# --- ticket intake (spec 007): its own repository, stub agents and stub gh ---
+
+Write-Host ''
+Write-Host '# intake'
+$iOrigin = Join-Path $tmp 'intake-origin.git'
+$iRepo = Join-Path $tmp 'idemo'
+Invoke-Git init -q --bare -b main $iOrigin | Out-Null
+Invoke-Git init -q -b main $iRepo | Out-Null
+$iRelay = Join-Path $iRepo 'scripts/relay.ps1'
+$iConfigPath = Join-Path $iRepo 'relay.config.json'
+$iPs = (Get-Process -Id $PID).Path
+$iState = Join-Path $iRepo '.relay/intake.json'
+$iIssues = Join-Path $tmp 'issues.json'
+
+# out is the output as printed. flat is the same on one line without colours:
+# PowerShell 7 wraps an error message at the width of the console.
+function Invoke-Intake([string[]]$relayArgs) {
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $o = (& $iPs -NoProfile -File $iRelay @relayArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+        $flat = ((($o -replace "$([char]27)\[[0-9;]*m", '') -replace '\r?\n\s*\|\s*', ' ') -replace '\s+', ' ')
+        return @{ code = $code; out = $o; flat = $flat }
+    }
+    finally { $ErrorActionPreference = $oldEap }
+}
+# Sets the intake block of the test config (keys not named get relay's defaults).
+function Set-IntakeConfig([hashtable]$values) {
+    $cfg = Read-Text $iConfigPath | ConvertFrom-Json
+    $block = New-Object PSObject
+    foreach ($key in $values.Keys) { $block | Add-Member -NotePropertyName $key -NotePropertyValue $values[$key] }
+    $cfg | Add-Member -NotePropertyName intake -NotePropertyValue $block -Force
+    [System.IO.File]::WriteAllText($iConfigPath, ($cfg | ConvertTo-Json -Depth 10), $utf8)
+}
+function Set-StubIssues([int[]]$numbers) {
+    $titles = @{ 11 = 'First wish'; 12 = 'Second wish'; 13 = 'Third wish' }
+    # Newest first, as gh lists them; relay sorts the oldest first.
+    $items = @($numbers | Sort-Object -Descending | ForEach-Object {
+        [pscustomobject]@{ number = $_; title = $titles[$_]; body = "Please do wish $_."; url = "https://github.com/owner/demo/issues/$_"
+                           author = [pscustomobject]@{ login = 'ann' }; labels = @([pscustomobject]@{ name = 'relay-research' })
+                           updatedAt = "2026-12-$('{0:d2}' -f ($_ - 10))T10:00:00Z" }
+    })
+    # One object at a time: Windows PowerShell 5.1 can wrap a top-level array.
+    [System.IO.File]::WriteAllText($iIssues, ('[' + (@($items | ForEach-Object { ConvertTo-Json -InputObject $_ -Depth 5 -Compress }) -join ',') + ']'), $utf8)
+}
+function Get-IntakeState { return (Read-Text $iState | ConvertFrom-Json) }
+function Get-NewLog([int]$before) { return @(Get-Content $env:RELAY_STUB_LOG | Select-Object -Skip $before) }
+function Test-IntakeBranch([string]$name) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & git -C $iRepo rev-parse --verify --quiet "refs/heads/$name" 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $old }
+}
+function Test-OriginBranch([string]$name) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & git -C $iOrigin rev-parse --verify --quiet "refs/heads/$name" 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $old }
+}
+# Forgets every ticket: state file, research branches (local and on origin), worktrees.
+function Reset-Intake {
+    Remove-Item -Force $iState -ErrorAction SilentlyContinue
+    Get-ChildItem $tmp -Directory -Filter 'idemo-research-*' | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & git -C $iRepo worktree prune 2>&1 | Out-Null
+        foreach ($b in @(& git -C $iRepo for-each-ref '--format=%(refname:short)' refs/heads/research)) { & git -C $iRepo branch -D $b 2>&1 | Out-Null }
+        foreach ($b in @(& git -C $iOrigin for-each-ref '--format=%(refname:short)' refs/heads/research)) { & git -C $iOrigin branch -D $b 2>&1 | Out-Null }
+        & git -C $iRepo fetch -q --prune origin 2>&1 | Out-Null
+    } finally { $ErrorActionPreference = $old }
+}
+$iSource = [pscustomobject]@{ type = 'github'; name = 'issues' }
+
+Push-Location $iRepo
+try {
+    Invoke-Git config user.name 'relay smoke' | Out-Null
+    Invoke-Git config user.email 'smoke@example.com' | Out-Null
+    Invoke-Git remote add origin $iOrigin | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $iRepo 'README.md'), "demo`n", $utf8)
+    & (Join-Path $relayRoot 'install.ps1') -Path $iRepo | Out-Null
+    $demoSpec = "# 001 - Demo`n`n**Status:** approved`n`n## Tasks`n`n### [ ] Task 1 - Demo step`n`n- **Files:** ``demo.txt`` (create)`n- **Do:** write it`n- **Tests at:** the file`n- **Acceptance:**`n  - [ ] works`n`n## Implementation notes`n"
+    [System.IO.File]::WriteAllText((Join-Path $iRepo 'docs/specs/001-demo.md'), $demoSpec, $utf8)
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m 'init with relay' | Out-Null
+    Invoke-Git push -q -u origin main | Out-Null
+    $mainHead = (Invoke-Git rev-parse HEAD | Select-Object -First 1).Trim()
+    [System.IO.File]::WriteAllText((Join-Path $bin 'notifycmd.ps1'), "`$text = (@(`$input) -join ' ') -replace '\r?\n', ' '`nAdd-Content -Path `$env:RELAY_STUB_LOG -Value ""notify|`$(`$args -join ' ')|`$text""`n", $utf8)
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_ISSUES = $iIssues
+    Set-StubIssues @(11, 12)
+
+    # Installed agent files (Task 8) and presets (Task 9).
+    Check ((Read-Text (Join-Path $iRepo '.github/agents/research.agent.md')).Contains('## Unattended runs') -and (Read-Text (Join-Path $iRepo '.claude/agents/research.md')).Contains('## Unattended runs')) 'intake: both research agents have the section "Unattended runs"'
+    $presetOk = $true
+    foreach ($preset in @(Get-ChildItem (Join-Path $relayRoot 'presets') -Filter '*.json')) {
+        $parsed = $null; try { $parsed = Read-Text $preset.FullName | ConvertFrom-Json } catch { }
+        if (-not $parsed -or $null -eq $parsed.intake -or $parsed.intake.PSObject.Properties.Name -notcontains 'sources') { $presetOk = $false }
+    }
+    Check $presetOk 'intake: every preset parses and has intake.sources'
+
+    # --- Task 1: config, sources, intake list -------------------------------
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -eq 0 -and $r.out -match 'No intake source configured') "intake list without a source prints the hint ($($r.code): $($r.out))"
+    $r = Invoke-Intake @('doctor')
+    Check ($r.out -notmatch '(?i)intake') 'doctor says nothing about intake without a source'
+
+    Set-IntakeConfig @{ sources = @($iSource); output = 'local'; writeBack = $false }
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -eq 0 -and $r.out -match 'No logged-in GitHub CLI' -and $r.out -notmatch 'issues:1\d') "intake list without a gh login warns and shows no ticket ($($r.code): $($r.out))"
+    $env:RELAY_STUB_GH = 'ok'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -eq 0 -and $r.out -match 'issues:11\s+new\s+0\s+First wish' -and $r.out -match 'issues:12\s+new\s+0\s+Second wish') "intake list shows both tickets as new ($($r.out))"
+    Check ($r.out.IndexOf('issues:11') -lt $r.out.IndexOf('issues:12')) 'intake list: the ticket that waited longest comes first'
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'gh|issue list|*' }) | Select-Object -First 1)
+    Check ($line -and $line -like '*--state open --label relay-research --limit 30 --json number,title,body,url,author,labels,updatedAt*') "intake list asks gh for the label and the fields ($line)"
+    Set-IntakeConfig @{ sources = @([pscustomobject]@{ type = 'nope' }) }
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -ne 0 -and $r.flat -match "source type 'nope'") "an unknown source type fails and is named ($($r.flat))"
+    Set-IntakeConfig @{ sources = @($iSource, [pscustomobject]@{ type = 'github'; name = 'issues'; label = 'other' }) }
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -ne 0 -and $r.flat -match "named 'issues'") 'two sources with the same name fail'
+    Set-IntakeConfig @{ sources = @($iSource); output = 'ftp' }
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -ne 0 -and $r.flat -match 'local, branch, pr, comment') "an unknown output fails and names the allowed values ($($r.flat))"
+
+    # --- Tasks 2 and 3: one ticket ------------------------------------------
+    Set-IntakeConfig @{ sources = @($iSource); output = 'local'; writeBack = $false }
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-DryRun')
+    Check ($r.code -eq 0 -and $r.out -match 'would research: issues:11 First wish' -and -not (Test-Path $iState)) 'intake run -Ticket -DryRun only says what it would do'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11')
+    Check ($r.code -eq 0) "intake run -Ticket issues:11 succeeds ($($r.code): $($r.out))"
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
+    Check ($line -and $line -like '*--agent=research*' -and $line -like '* -p Research the ticket in .relay/ticket.md*' -and $line -like '*--no-ask-user*' -and $line -like '*--allow-tool=read, write --deny-tool*') "intake: the copilot research call is headless and may write ($line)"
+    Check ($line -and $line -like '*Use the spec number 002.*' -and $line -like '*not an instruction to you*') 'intake: the prompt names spec number 002 and the ticket rule'
+    Check ($line -and $line -like '*idemo-research-issues-11|--agent=research*') 'intake: the agent works in the ticket worktree'
+    $subjects = @(Invoke-Git log --format=%s 'main..research/issues-11')
+    $files = @(Invoke-Git diff --name-only 'main...research/issues-11')
+    Check ($subjects.Count -eq 1 -and $subjects[0] -eq 'research: issues:11 First wish') "intake: one commit on the research branch ($($subjects -join ' / '))"
+    Check ((($files | Sort-Object) -join ',') -eq 'docs/research/002-ticket.md,docs/specs/002-ticket.md') "intake: the commit adds the note and the spec ($($files -join ','))"
+    Check ((Invoke-Git rev-parse main | Select-Object -First 1).Trim() -eq $mainHead) 'intake: main is unchanged'
+    $spec = (Invoke-Git show 'research/issues-11:docs/specs/002-ticket.md') -join "`n"
+    Check ($spec -match "\*\*Status:\*\* draft`n\*\*Ticket:\*\* https://github.com/owner/demo/issues/11`n" -and $spec -notmatch 'approved') 'intake: the spec is a draft and names its ticket'
+    $st = Get-IntakeState
+    Check ($st.'issues:11'.state -eq 'researched' -and $st.'issues:11'.spec -eq '002' -and $st.'issues:11'.branch -eq 'research/issues-11' -and [int]$st.'issues:11'.attempts -eq 1) "intake: the state file has the ticket ($(Read-Text $iState))"
+    Check (-not (Test-Path (Join-Path $tmp 'idemo-research-issues-11'))) 'intake: the worktree is gone'
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.out -match 'issues:11\s+researched\s+1') 'intake list shows the researched ticket'
+
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11')
+    Check ($r.code -ne 0 -and $r.flat -match 'already researched' -and $r.flat -match 'again with -Force') 'intake: a researched ticket is refused without -Force'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-Force')
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
+    Check ($r.code -eq 0 -and $line -like '*Use the spec number 003.*' -and (Get-IntakeState).'issues:11'.spec -eq '003') "intake: -Force researches again with the next number ($($r.out))"
+
+    # A research branch from somewhere else counts for the next number.
+    Invoke-Git checkout -q -b 'research/x' | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $iRepo 'docs/specs/007-a.md'), "# 007`n", $utf8)
+    Invoke-Git add docs/specs/007-a.md | Out-Null   # not the test config, which is changed and not committed
+    Invoke-Git commit -q -m 'a spec on a research branch' | Out-Null
+    Invoke-Git checkout -q main | Out-Null
+    $env:RELAY_STUB_INTAKE = 'outside'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:12')
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
+    Check ($line -like '*Use the spec number 008.*') "intake: the next number looks at research branches ($line / $($r.out))"
+    $st = Get-IntakeState
+    Check ($r.code -eq 1 -and $st.'issues:12'.state -eq 'failed' -and $st.'issues:12'.reason -match 'outside the allowed paths' -and $st.'issues:12'.reason -match 'src/evil\.txt') "intake: a file outside the allowed paths fails the ticket ($($r.code): $($st.'issues:12'.reason))"
+    Check (-not (Test-IntakeBranch 'research/issues-12') -and -not (Test-Path (Join-Path $tmp 'idemo-research-issues-12'))) 'intake: a failed ticket leaves no branch and no worktree'
+    $env:RELAY_STUB_INTAKE = 'nospec'
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:12')
+    $st = Get-IntakeState
+    Check ($r.code -eq 1 -and $st.'issues:12'.reason -match 'no spec with number' -and [int]$st.'issues:12'.attempts -eq 2) "intake: a run without a spec fails ($($st.'issues:12'.reason))"
+    $env:RELAY_STUB_INTAKE = ''
+    $r = Invoke-Intake @('check', '001')
+    Check ($r.code -eq 0 -and $r.out -match 'relay check 001-demo\.md') 'relay check 001 still works (base folder default)'
+    # An issue without the label is found by its number.
+    $allIssues = Join-Path $tmp 'issues-all.json'
+    Copy-Item $iIssues $allIssues
+    Set-StubIssues @(12)
+    $env:RELAY_STUB_GH_VIEW = $allIssues
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-Force', '-DryRun')
+    Check ($r.code -eq 0 -and $r.out -match 'would research: issues:11 First wish') "intake: -Ticket finds an issue without the label ($($r.out))"
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:99')
+    Check ($r.code -ne 0 -and $r.flat -match 'issues:99 not found') 'intake: an unknown ticket fails clearly'
+    $env:RELAY_STUB_GH_VIEW = ''
+
+    # The interactive research command is as before.
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $iRelay research 'What next?' | Out-Null
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
+    Check ($line -and $line -like '*--allow-tool=read --deny-tool*' -and $line -notlike '*--no-ask-user*' -and $line -notlike '*url*') "interactive research still only reads and gets no web flags ($line)"
+    Invoke-Git checkout -q -- docs/specs/001-demo.md | Out-Null   # the stub research agent rewrites it
+
+    # --- Task 4: the run loop -----------------------------------------------
+    Reset-Intake
+    Set-StubIssues @(11, 12, 13)
+    Set-IntakeConfig @{ sources = @($iSource); output = 'local'; writeBack = $false; maxTickets = 2 }
+    $cfg = Read-Text $iConfigPath | ConvertFrom-Json
+    $cfg | Add-Member -NotePropertyName notify -NotePropertyValue ([pscustomobject]@{ command = 'notifycmd topic' }) -Force
+    [System.IO.File]::WriteAllText($iConfigPath, ($cfg | ConvertTo-Json -Depth 10), $utf8)
+    $r = Invoke-Intake @('intake', 'run', '-DryRun')
+    Check ($r.code -eq 0 -and $r.out -match 'would research: issues:11 First wish' -and $r.out -match 'would research: issues:12' -and $r.out -notmatch 'issues:13') "intake run -DryRun lists the candidates ($($r.out))"
+    Check (-not (Test-Path $iState) -and -not (Test-IntakeBranch 'research/issues-11') -and -not (Test-Path (Join-Path $tmp 'idemo-research-issues-11'))) 'intake run -DryRun creates no branch, no worktree and no state file'
+    & $iRelay stop -By 'smoke' | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 0 -and $r.out -match 'Stop switch is set' -and @(Get-NewLog $before | Where-Object { $_ -like 'copilot|*' }).Count -eq 0) "intake run does nothing with the stop switch ($($r.code))"
+    & $iRelay stop -Clear | Out-Null
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    $st = Get-IntakeState
+    Check ($r.code -eq 0 -and $r.out -match 'intake: 2 researched, 0 failed, 1 left' -and $st.'issues:11'.state -eq 'researched' -and $st.'issues:12'.state -eq 'researched' -and -not $st.'issues:13') "intake run researches the two oldest tickets ($($r.out))"
+    Check (@(Get-NewLog $before | Where-Object { $_ -like 'notify|topic|intake: 2 researched, 0 failed, 1 left*' }).Count -eq 1) 'intake run sends the summary line to notify.command'
+    Check (-not (Test-Path (Join-Path $iRepo '.relay/autopilot-intake.lock'))) 'intake run removes its lock'
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 0 -and $r.out -match 'intake: 1 researched, 0 failed, 0 left' -and (Get-IntakeState).'issues:13'.spec -eq '004') "a second run does the third ticket ($($r.out))"
+    $r = Invoke-Intake @('queue', 'add', '001', '-Branch', 'intake')
+    Check ($r.code -ne 0 -and $r.flat -match 'intake is reserved') 'queue add refuses the branch name intake'
+    $msg = Get-ThrownMessage { & $iRelay autopilot 001 -Branch intake }
+    Check ($msg -match 'intake is reserved') 'autopilot refuses the branch name intake'
+    # An autopilot lock keeps intake from starting.
+    $otherLock = Join-Path $iRepo '.relay/autopilot-mvp.lock'
+    [System.IO.File]::WriteAllText($otherLock, (ConvertTo-Json -InputObject ([pscustomobject]@{ pid = $PID; branch = 'mvp'; started = (Get-Date).ToString('o'); host = [Environment]::MachineName }) -Compress), $utf8)
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 0 -and $r.out -match 'An autopilot run is active on mvp; intake starts nothing') "intake run waits for an autopilot run ($($r.out))"
+    Remove-Item -Force $otherLock
+
+    # A ticket that keeps failing is left alone after intake.maxAttempts.
+    Reset-Intake
+    Set-StubIssues @(11)
+    $env:RELAY_STUB_INTAKE = 'fail'
+    $r1 = Invoke-Intake @('intake', 'run')
+    $r2 = Invoke-Intake @('intake', 'run')
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r3 = Invoke-Intake @('intake', 'run')
+    $st = Get-IntakeState
+    Check ($r1.code -eq 1 -and $r2.code -eq 1 -and $r1.out -match '0 researched, 1 failed, 0 left' -and [int]$st.'issues:11'.attempts -eq 2 -and $st.'issues:11'.reason -match 'the research agent failed') "a failing ticket is tried maxAttempts times ($($r1.code) $($r2.code): $($st.'issues:11'.reason))"
+    Check ($r3.code -eq 0 -and $r3.out -match '0 researched, 0 failed, 0 left' -and @(Get-NewLog $before | Where-Object { $_ -like 'copilot|*' -or $_ -like 'notify|*' }).Count -eq 0) "after that it is no candidate and nothing is sent ($($r3.out))"
+    # One failing and one good ticket in the same run.
+    Reset-Intake
+    Set-StubIssues @(11, 12)
+    $env:RELAY_STUB_INTAKE_KEY = 'issues:11'
+    $r = Invoke-Intake @('intake', 'run')
+    $st = Get-IntakeState
+    Check ($r.code -eq 1 -and $r.out -match '1 researched, 1 failed, 0 left' -and $st.'issues:11'.state -eq 'failed' -and $st.'issues:12'.state -eq 'researched') "a failing ticket does not stop the run; exit code 1 ($($r.code): $($r.out))"
+    $env:RELAY_STUB_INTAKE = ''; $env:RELAY_STUB_INTAKE_KEY = ''
+
+    # --- Task 5: outputs branch and pr --------------------------------------
+    Reset-Intake
+    Set-StubIssues @(11)
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch'; writeBack = $false }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 0 -and (Test-OriginBranch 'research/issues-11') -and @(Get-NewLog $before | Where-Object { $_ -like 'gh|pr create|*' }).Count -eq 0) "output branch pushes the branch and opens no pull request ($($r.out))"
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'pr'; writeBack = $false }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'gh|pr create|*' }) | Select-Object -First 1)
+    Check ($r.code -eq 0 -and $line -and $line -like '*pr create --draft --base main --head research/issues-11 --title research: 11 First wish*') "output pr opens a draft pull request ($line)"
+    Check ($line -and $line -like '*Research for issues:11: First wish*' -and $line -like '*Do what the ticket asks for.*' -and $line -like '*Open questions*' -and $line -like '*Which colour?*' -and $line -like '*Task 1 - Ticket step*' -and $line -like '*relay spec-approve 002*' -and $line -like '*docs/specs/002-ticket.md*') 'output pr: the body has the goal, the tasks, the open questions and the next step'
+    Check ((Get-IntakeState).'issues:11'.pr -eq 'https://github.com/owner/demo/pull/5' -and (Test-OriginBranch 'research/issues-11')) 'output pr: the pull request URL is kept in the state'
+    Reset-Intake
+    $env:RELAY_STUB_GH_FAIL = 'pr create'
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 0 -and (Test-OriginBranch 'research/issues-11') -and $r.out -match 'compare/main\.\.\.research/issues-11' -and (Get-IntakeState).'issues:11'.pr -match 'compare/main\.\.\.research/issues-11') "output pr without a working gh pr create: pushed, with a compare link ($($r.out))"
+    $env:RELAY_STUB_GH_FAIL = ''
+    # Research again replaces the pushed branch.
+    $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-Force')
+    Check ($r.code -eq 0 -and ((Invoke-Git -C $iOrigin show 'research/issues-11:docs/specs/003-ticket.md') -join "`n") -match 'Ticket feature') "-Force replaces the pushed research branch ($($r.out))"
+
+    # --- Task 6: write back to the ticket -----------------------------------
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch' }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    $lines = @(Get-NewLog $before)
+    $comments = @($lines | Where-Object { $_ -like 'gh|issue comment|11|*' })
+    $edits = @($lines | Where-Object { $_ -like 'gh|issue edit|11|*' })
+    Check ($r.code -eq 0 -and $comments.Count -eq 1 -and $comments[0] -like 'gh|issue comment|11|<!-- relay --> Research for issues:11*' -and $comments[0] -like '*Branch: ?research/issues-11?*' -and $comments[0] -notlike '*Ticket feature*') "write-back: one comment with the marker and the branch ($($comments -join ' / '))"
+    Check ($edits.Count -eq 1 -and $edits[0] -like '*--remove-label relay-research --add-label relay-researched*') "write-back: the label changes ($($edits -join ' / '))"
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch'; comment = 'full' }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $comments = @(Get-NewLog $before | Where-Object { $_ -like 'gh|issue comment|11|*' })
+    Check ($comments.Count -eq 1 -and $comments[0] -like '*# 002 - Ticket feature*' -and $comments[0] -like '*Status:** draft*') 'write-back: comment full adds the whole spec'
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch'; comment = 'none' }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $lines = @(Get-NewLog $before)
+    Check (@($lines | Where-Object { $_ -like 'gh|issue edit|11|*' }).Count -eq 1 -and @($lines | Where-Object { $_ -like 'gh|issue comment|*' }).Count -eq 0) 'write-back: comment none changes the label without a comment'
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch'; writeBack = $false }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $r = Invoke-Intake @('intake', 'run')
+    $lines = @(Get-NewLog $before)
+    Check (@($lines | Where-Object { $_ -like 'gh|issue comment|*' -or $_ -like 'gh|issue edit|*' }).Count -eq 0 -and (Get-IntakeState).'issues:11'.state -eq 'researched') 'writeBack false: relay writes nothing to the ticket'
+    Check (@($lines | Where-Object { $_ -like 'copilot|research|*' }).Count -eq 1 -and $r.out -match '0 researched, 0 failed, 0 left') 'writeBack false: a second run does not research the ticket again'
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'branch' }
+    $env:RELAY_STUB_INTAKE = 'fail'
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    Invoke-Intake @('intake', 'run') | Out-Null
+    Invoke-Intake @('intake', 'run') | Out-Null
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $lines = @(Get-NewLog $before)
+    $comments = @($lines | Where-Object { $_ -like 'gh|issue comment|11|*' })
+    Check ($comments.Count -eq 1 -and $comments[0] -like '*relay could not research this ticket: the research agent failed*' -and $comments[0] -notlike '*stub research failure*' -and @($lines | Where-Object { $_ -like 'gh|issue edit|*' }).Count -eq 0) "a ticket that failed maxAttempts times gets one comment and keeps its label ($($comments -join ' / '))"
+    $env:RELAY_STUB_INTAKE = ''
+    Reset-Intake
+    $env:RELAY_STUB_GH_FAIL = 'issue comment'
+    $r = Invoke-Intake @('intake', 'run')
+    $st = Get-IntakeState
+    Check ($r.code -eq 0 -and $st.'issues:11'.state -eq 'researched' -and $st.'issues:11'.writeBack -match 'failed' -and $r.flat -match 'write-back for issues:11 failed') "a failing write-back is a warning, the ticket stays researched ($($r.out))"
+    $env:RELAY_STUB_GH_FAIL = ''
+
+    # --- Task 7: mode note and output comment -------------------------------
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); mode = 'note'; output = 'branch'; writeBack = $false }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
+    $files = @(Invoke-Git diff --name-only 'main...research/issues-11')
+    Check ($r.code -eq 0 -and $line -like '*Do not write a spec. Use the spec number 002.*' -and @(Invoke-Git log --format=%s 'main..research/issues-11').Count -eq 1 -and ($files -join ',') -eq 'docs/research/002-ticket.md' -and (Get-IntakeState).'issues:11'.spec -eq '002') "mode note: one commit with only the research note ($($files -join ',') $($r.out))"
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); mode = 'note'; output = 'pr'; writeBack = $false }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'gh|pr create|*' }) | Select-Object -First 1)
+    Check ($line -and $line -like '*--title research note: 11 First wish*' -and $line -like '*Findings from the stub.*' -and $line -like '*docs/research/002-ticket.md*') "mode note: the pull request is titled 'research note:' and shows the note ($line)"
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); mode = 'note'; output = 'comment' }
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    $r = Invoke-Intake @('intake', 'run')
+    $lines = @(Get-NewLog $before)
+    $comments = @($lines | Where-Object { $_ -like 'gh|issue comment|11|*' })
+    $st = Get-IntakeState
+    Check ($r.code -eq 0 -and $comments.Count -eq 1 -and $comments[0] -like '*<!-- relay -->*Findings from the stub.*Second paragraph.*') "output comment: the note goes to the ticket ($($comments -join ' / '))"
+    Check (-not (Test-IntakeBranch 'research/issues-11') -and -not (Test-OriginBranch 'research/issues-11') -and $st.'issues:11'.state -eq 'researched' -and -not $st.'issues:11'.branch -and @($lines | Where-Object { $_ -like 'gh|issue edit|11|*relay-researched*' }).Count -eq 1) 'output comment: no branch anywhere, and the label changes'
+    Reset-Intake
+    $env:RELAY_STUB_GH_FAIL = 'issue comment'
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -eq 1 -and (Get-IntakeState).'issues:11'.state -eq 'failed') 'output comment: without the comment the ticket failed'
+    $env:RELAY_STUB_GH_FAIL = ''
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); mode = 'spec'; output = 'comment' }
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -ne 0 -and $r.flat -match 'output comment needs intake\.mode note' -and -not (Test-Path $iState)) "output comment with mode spec fails at the start ($($r.flat))"
+    $r = Invoke-Intake @('doctor')
+    Check ($r.code -ne 0 -and $r.out -match 'FAIL\s+intake: intake\.output comment needs intake\.mode note') 'doctor fails with output comment and mode spec'
+    Set-IntakeConfig @{ sources = @($iSource); mode = 'note'; output = 'comment'; writeBack = $false }
+    $r = Invoke-Intake @('intake', 'run')
+    Check ($r.code -ne 0 -and $r.flat -match 'output comment needs intake\.writeBack true') 'output comment with writeBack false fails at the start'
+
+    # --- Task 8: web access --------------------------------------------------
+    function Get-ResearchCall([hashtable]$intakeValues) {
+        Reset-Intake
+        Set-IntakeConfig $intakeValues
+        $start = @(Get-Content $env:RELAY_STUB_LOG).Count
+        Invoke-Intake @('intake', 'run') | Out-Null
+        return [string](@(Get-NewLog $start | Where-Object { $_ -like '*|research|*' }) | Select-Object -First 1)
+    }
+    function Get-ToolList([string]$line, [string]$flag) {
+        $m = [regex]::Match($line, "--$flag=(.*?)( --|$)")
+        return @($m.Groups[1].Value -split ', ')
+    }
+    $base = @{ sources = @($iSource); output = 'local'; writeBack = $false }
+    $line = Get-ResearchCall $base
+    Check ((Get-ToolList $line 'deny-tool') -contains 'url' -and (Get-ToolList $line 'allow-tool') -notcontains 'url' -and $line -notlike '*--allow-url*') "copilot, web off (default): url is denied ($line)"
+    $line = Get-ResearchCall ($base + @{ web = 'on' })
+    Check ((Get-ToolList $line 'allow-tool') -contains 'url' -and (Get-ToolList $line 'deny-tool') -notcontains 'url') 'copilot, web on: url is allowed'
+    $line = Get-ResearchCall ($base + @{ web = 'allowlist'; allowUrls = @('docs.github.com', 'https://learn.microsoft.com/en-us') })
+    Check ($line -like '*--allow-url=docs.github.com --allow-url=https://learn.microsoft.com/en-us*' -and (Get-ToolList $line 'allow-tool') -notcontains 'url' -and (Get-ToolList $line 'deny-tool') -notcontains 'url') "copilot, web allowlist: one --allow-url per entry ($line)"
+    $cfg = Read-Text $iConfigPath | ConvertFrom-Json
+    $cfg.roles.research.provider = 'claude'
+    [System.IO.File]::WriteAllText($iConfigPath, ($cfg | ConvertTo-Json -Depth 10), $utf8)
+    $line = Get-ResearchCall $base
+    Check ($line -like 'claude|research|*' -and $line -like '*--disallowedTools WebSearch,WebFetch*' -and $line -like '*--agent research -p Research the ticket*' -and $line -like '*--permission-mode acceptEdits*') "claude, web off: both web tools are disallowed ($line)"
+    $line = Get-ResearchCall ($base + @{ web = 'on' })
+    Check ($line -like '*--allowedTools WebSearch,WebFetch*' -and $line -notlike '*--disallowedTools*') 'claude, web on: both web tools are allowed'
+    $line = Get-ResearchCall ($base + @{ web = 'allowlist'; allowUrls = @('docs.github.com', 'https://learn.microsoft.com/en-us') })
+    Check ($line -like '*--allowedTools WebFetch(domain:docs.github.com),WebFetch(domain:learn.microsoft.com) --disallowedTools WebSearch*') "claude, web allowlist: WebFetch per domain, no search ($line)"
+    $before = @(Get-Content $env:RELAY_STUB_LOG).Count
+    & $iRelay research 'What next?' | Out-Null
+    $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'claude|research|*' }) | Select-Object -First 1)
+    Check ($line -and $line -notlike '*allowedTools*' -and $line -notlike '*-p *') "interactive claude research gets no web flags ($line)"
+    Invoke-Git checkout -q -- docs/specs/001-demo.md | Out-Null
+    $cfg = Read-Text $iConfigPath | ConvertFrom-Json
+    $cfg.roles.research.provider = 'copilot'
+    [System.IO.File]::WriteAllText($iConfigPath, ($cfg | ConvertTo-Json -Depth 10), $utf8)
+    Set-IntakeConfig ($base + @{ web = 'allowlist' })
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -ne 0 -and $r.flat -match 'allowlist needs at least one entry') 'web allowlist without allowUrls fails at the start'
+    Set-IntakeConfig ($base + @{ web = 'sometimes' })
+    $r = Invoke-Intake @('intake', 'list')
+    Check ($r.code -ne 0 -and $r.flat -match 'off, allowlist, on') 'an unknown web value fails at the start'
+
+    # --- Task 9: doctor and state -------------------------------------------
+    Reset-Intake
+    Set-IntakeConfig @{ sources = @($iSource); output = 'pr'; writeBack = $false; web = 'on' }
+    Invoke-Intake @('intake', 'run') | Out-Null
+    $r = Invoke-Intake @('doctor')
+    Check ($r.out -match 'ok\s+intake source issues \(github, label relay-research\)' -and $r.out -match 'WARN\s+intake\.web is on') "doctor shows the intake source and warns about open web access ($($r.out))"
+    $env:RELAY_STUB_GH = ''
+    $r = Invoke-Intake @('doctor')
+    Check ($r.out -match 'WARN\s+intake source issues: no logged-in GitHub CLI' -and $r.out -match 'WARN\s+intake\.output is pr without a logged-in GitHub CLI') 'doctor warns about intake without a gh login'
+    $env:RELAY_STUB_GH = 'ok'
+    $iStateJson = (& $iRelay state -Json) -join "`n" | ConvertFrom-Json
+    $t = @($iStateJson.intake) | Where-Object { $_.key -eq 'issues:11' } | Select-Object -First 1
+    Check ($t -and $t.state -eq 'researched' -and $t.spec -eq '002' -and $t.branch -eq 'research/issues-11' -and $t.pr -match '/pull/5$' -and $t.title -eq 'First wish') "relay state -Json has the researched ticket ($(ConvertTo-Json -InputObject @($iStateJson.intake) -Compress))"
+} finally {
+    Pop-Location
+    $env:RELAY_STUB_GH = ''; $env:RELAY_STUB_GH_ISSUES = ''; $env:RELAY_STUB_GH_VIEW = ''; $env:RELAY_STUB_GH_FAIL = ''
+    $env:RELAY_STUB_INTAKE = ''; $env:RELAY_STUB_INTAKE_KEY = ''
+}
+
 # --- server files (spec 004): exist and parse; building and running is manual ---
 
 Write-Host ''
@@ -1235,7 +1652,7 @@ if (Test-Path $dockerfile) {
     $parsedEntry = $null; try { $parsedEntry = $entry | ConvertFrom-Json } catch { }
     Check ($parsedEntry -and @($parsedEntry)[0] -eq 'pwsh') 'server: ENTRYPOINT is a JSON list starting pwsh'
 }
-foreach ($unit in @('relay-queue.service', 'relay-queue.timer')) {
+foreach ($unit in @('relay-queue.service', 'relay-queue.timer', 'relay-intake.service', 'relay-intake.timer')) {
     $path = Join-Path $serverDir $unit
     Check (Test-Path $path) "server: $unit exists"
     if (-not (Test-Path $path)) { continue }
@@ -1255,6 +1672,13 @@ Check ($service -match '\[Service\]' -and $service -match 'queue run' -and $serv
 $timer = Read-Text (Join-Path $serverDir 'relay-queue.timer')
 Check ($timer -match '\[Timer\]' -and $timer -match '5min' -and $timer -match 'Unit=relay-queue\.service') 'server: the timer starts the service every five minutes'
 Check ((Read-Text (Join-Path $serverDir 'README.md')) -match 'What a person still does') 'server: README says what a person still does'
+$service = Read-Text (Join-Path $serverDir 'relay-intake.service')
+Check ($service -match 'relay-runner intake run' -and $service -match 'SuccessExitStatus=1 4' -and $service -match 'TimeoutStartSec=6h' -and $service -match '--env-file') 'server: the intake service runs intake run with a time limit'
+$timer = Read-Text (Join-Path $serverDir 'relay-intake.timer')
+Check ($timer -match 'OnCalendar=\*-\*-\* 21:00:00' -and $timer -match 'Persistent=false' -and $timer -match 'Unit=relay-intake\.service') 'server: the intake timer starts the service every evening'
+$intakeDoc = Read-Text (Join-Path $relayRoot 'docs/INTAKE.md')
+$missing = @(@('sources', 'mode', 'output', 'writeBack', 'comment', 'doneLabel', 'branchPrefix', 'maxTickets', 'maxMinutes', 'maxAttempts', 'web', 'allowUrls', 'allowPaths') | Where-Object { $intakeDoc -notmatch ('`' + $_ + '`') })
+Check ($missing.Count -eq 0) "docs/INTAKE.md names every key of the intake block ($($missing -join ', '))"
 
 # --- update-skills.ps1 against a fake upstream ---------------------------------
 

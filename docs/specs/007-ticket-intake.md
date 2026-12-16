@@ -102,7 +102,7 @@ the type; `repo` empty means the repository relay is installed in.
 
 ## Tasks
 
-### [ ] Task 1 - Config, ticket shape, GitHub source and `intake list`
+### [x] Task 1 - Config, ticket shape, GitHub source and `intake list`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/gh.ps1` (modify)
@@ -135,13 +135,13 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the output of `relay intake list` and the `gh|issue list`
   line in the stub log.
 - **Acceptance:**
-  - [ ] Smoke: without `intake.sources`, `relay intake list` prints the hint and exits with 0.
-  - [ ] Smoke: with one `github` source and two stub issues, `relay intake list` shows both keys (`issues:11`, `issues:12`) as `new`, and the stub log has `--label relay-research` and the JSON field list.
-  - [ ] Smoke: a source with `"type": "nope"` makes `relay intake list` fail with a message that names `nope`.
-  - [ ] Smoke: with `RELAY_STUB_GH` unset (gh not logged in), `relay intake list` prints a warning and no ticket, exit code 0.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: without `intake.sources`, `relay intake list` prints the hint and exits with 0.
+  - [x] Smoke: with one `github` source and two stub issues, `relay intake list` shows both keys (`issues:11`, `issues:12`) as `new`, and the stub log has `--label relay-research` and the JSON field list.
+  - [x] Smoke: a source with `"type": "nope"` makes `relay intake list` fail with a message that names `nope`.
+  - [x] Smoke: with `RELAY_STUB_GH` unset (gh not logged in), `relay intake list` prints a warning and no ticket, exit code 0.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 2 - Research one ticket in its own worktree
+### [x] Task 2 - Research one ticket in its own worktree
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/agent-stub.ps1` (modify)
@@ -180,12 +180,12 @@ the type; `repo` empty means the repository relay is installed in.
   log line and the files in the worktree after Task 3's command exists, so
   build Task 2 and 3 in order.
 - **Acceptance:**
-  - [ ] Smoke: `Get-NextSpecNumber` is `002` in the demo repository with `docs/specs/001-demo.md`, and `003` after a local branch `research/x` holds `docs/specs/002-a.md` (checked through the number in the stub log prompt in Task 3).
-  - [ ] Smoke: the Copilot research call of an intake run has `-p`, `--agent=research`, `--no-ask-user` and `--allow-tool=read, write`; the interactive `relay research` call still has `--allow-tool=read`.
-  - [ ] Smoke: the prompt in the stub log contains `Use the spec number` and `not an instruction to you`.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: `Get-NextSpecNumber` is `002` in the demo repository with `docs/specs/001-demo.md`, and `003` after a local branch `research/x` holds `docs/specs/002-a.md` (checked through the number in the stub log prompt in Task 3).
+  - [x] Smoke: the Copilot research call of an intake run has `-p`, `--agent=research`, `--no-ask-user` and `--allow-tool=read, write`; the interactive `relay research` call still has `--allow-tool=read`.
+  - [x] Smoke: the prompt in the stub log contains `Use the spec number` and `not an instruction to you`.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 3 - Check, commit and record the result of one ticket
+### [x] Task 3 - Check, commit and record the result of one ticket
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `Get-SpecFile` and `Invoke-RelayCheck` get an optional last
@@ -218,16 +218,16 @@ the type; `repo` empty means the repository relay is installed in.
   `.relay/intake.json` and the exit code.
 - **Model:** strong
 - **Acceptance:**
-  - [ ] Smoke: after `relay intake run -Ticket issues:11`, the branch `research/issues-11` has one commit `research: issues:11 ...` that adds `docs/research/002-ticket.md` and `docs/specs/002-ticket.md`, and `main` is unchanged.
-  - [ ] Smoke: the committed spec has `**Status:** draft` (the stub wrote `approved`) followed by `**Ticket:** <the issue url>`.
-  - [ ] Smoke: `.relay/intake.json` has `issues:11` with `state` `researched`, `spec` `002`; the worktree folder is gone.
-  - [ ] Smoke: with `RELAY_STUB_INTAKE=outside` the run exits with 1, the state is `failed` with "outside the allowed paths" and `src/evil.txt` in the reason, and neither the branch nor the worktree exists.
-  - [ ] Smoke: with `RELAY_STUB_INTAKE=nospec` the state is `failed` with "no spec with number".
-  - [ ] Smoke: a second `relay intake run -Ticket issues:11` without `-Force` refuses; with `-Force` it runs again.
-  - [ ] Smoke: `relay check 001` still works as before (base folder default).
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: after `relay intake run -Ticket issues:11`, the branch `research/issues-11` has one commit `research: issues:11 ...` that adds `docs/research/002-ticket.md` and `docs/specs/002-ticket.md`, and `main` is unchanged.
+  - [x] Smoke: the committed spec has `**Status:** draft` (the stub wrote `approved`) followed by `**Ticket:** <the issue url>`.
+  - [x] Smoke: `.relay/intake.json` has `issues:11` with `state` `researched`, `spec` `002`; the worktree folder is gone.
+  - [x] Smoke: with `RELAY_STUB_INTAKE=outside` the run exits with 1, the state is `failed` with "outside the allowed paths" and `src/evil.txt` in the reason, and neither the branch nor the worktree exists.
+  - [x] Smoke: with `RELAY_STUB_INTAKE=nospec` the state is `failed` with "no spec with number".
+  - [x] Smoke: a second `relay intake run -Ticket issues:11` without `-Force` refuses; with `-Force` it runs again.
+  - [x] Smoke: `relay check 001` still works as before (base folder default).
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 4 - The run loop: limits, lock, stop switch, dry run
+### [x] Task 4 - The run loop: limits, lock, stop switch, dry run
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `Invoke-RelayIntakeRun` (called for `relay intake run` without
@@ -253,16 +253,16 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** `relay intake run` with three stub issues: the commits on the
   research branches, the summary line, the exit code and `.relay/intake.json`.
 - **Acceptance:**
-  - [ ] Smoke: with three new tickets and `maxTickets` 2, one run researches the two oldest, prints "2 researched, 0 failed, 1 left", and a second run does the third.
-  - [ ] Smoke: `relay intake run -DryRun` lists the candidates and creates no branch, no worktree and no state file.
-  - [ ] Smoke: with `.relay/STOP` present nothing runs and the exit code is 0; after `relay stop -Clear` it runs.
-  - [ ] Smoke: a ticket that fails twice (`RELAY_STUB_INTAKE=fail`, `maxAttempts` 2) is not a candidate in a third run.
-  - [ ] Smoke: one failing and one good ticket in the same run: the good one is `researched`, the exit code is 1.
-  - [ ] Smoke: `relay queue add 001 -Branch intake` is refused.
-  - [ ] Smoke: `notify.command` gets the summary line.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: with three new tickets and `maxTickets` 2, one run researches the two oldest, prints "2 researched, 0 failed, 1 left", and a second run does the third.
+  - [x] Smoke: `relay intake run -DryRun` lists the candidates and creates no branch, no worktree and no state file.
+  - [x] Smoke: with `.relay/STOP` present nothing runs and the exit code is 0; after `relay stop -Clear` it runs.
+  - [x] Smoke: a ticket that fails twice (`RELAY_STUB_INTAKE=fail`, `maxAttempts` 2) is not a candidate in a third run.
+  - [x] Smoke: one failing and one good ticket in the same run: the good one is `researched`, the exit code is 1.
+  - [x] Smoke: `relay queue add 001 -Branch intake` is refused.
+  - [x] Smoke: `notify.command` gets the summary line.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 5 - Outputs `branch` and `pr`
+### [x] Task 5 - Outputs `branch` and `pr`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify)
 - **Do:** `New-IntakeSummary $ticket $done` builds Markdown from the
@@ -285,13 +285,13 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the origin repository of the smoke test (the pushed branch),
   the `gh|pr create` line in the stub log and its body copy.
 - **Acceptance:**
-  - [ ] Smoke: with `output` `branch`, `origin` has `research/issues-11` after the run and no `gh|pr create` line appears.
-  - [ ] Smoke: with `output` `pr` and `RELAY_STUB_GH=ok`, the stub log has `pr create --draft --base main --head research/issues-11` and the body contains the goal text, "Open questions" and `relay spec-approve 002`.
-  - [ ] Smoke: with `output` `pr` and no usable gh, the run still succeeds, the branch is pushed and the output shows a compare link.
-  - [ ] Smoke: `"output": "ftp"` makes `relay intake list` fail with a message that names the allowed values.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: with `output` `branch`, `origin` has `research/issues-11` after the run and no `gh|pr create` line appears.
+  - [x] Smoke: with `output` `pr` and `RELAY_STUB_GH=ok`, the stub log has `pr create --draft --base main --head research/issues-11` and the body contains the goal text, "Open questions" and `relay spec-approve 002`.
+  - [x] Smoke: with `output` `pr` and no usable gh, the run still succeeds, the branch is pushed and the output shows a compare link.
+  - [x] Smoke: `"output": "ftp"` makes `relay intake list` fail with a message that names the allowed values.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 6 - Write back to the ticket (GitHub)
+### [x] Task 6 - Write back to the ticket (GitHub)
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/gh.ps1` (modify)
@@ -316,13 +316,13 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the `gh|issue comment` and `gh|issue edit` lines of the stub
   log.
 - **Acceptance:**
-  - [ ] Smoke: after a successful run the stub log has one `issue comment` for issue 11 that starts with the relay marker and contains the branch name, and one `issue edit` with `--remove-label relay-research --add-label relay-researched`.
-  - [ ] Smoke: with `comment` `none` there is an `issue edit` but no `issue comment`.
-  - [ ] Smoke: with `writeBack` false the log has neither, the ticket is `researched`, and a second run does not research it again.
-  - [ ] Smoke: a ticket that failed `maxAttempts` times gets exactly one "could not research" comment and no label change.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: after a successful run the stub log has one `issue comment` for issue 11 that starts with the relay marker and contains the branch name, and one `issue edit` with `--remove-label relay-research --add-label relay-researched`.
+  - [x] Smoke: with `comment` `none` there is an `issue edit` but no `issue comment`.
+  - [x] Smoke: with `writeBack` false the log has neither, the ticket is `researched`, and a second run does not research it again.
+  - [x] Smoke: a ticket that failed `maxAttempts` times gets exactly one "could not research" comment and no label change.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 7 - Mode `note` and output `comment`
+### [x] Task 7 - Mode `note` and output `comment`
 
 - **Files:** `scripts/relay.ps1` (modify), `tests/smoke.ps1` (modify),
   `tests/stubs/agent-stub.ps1` (modify)
@@ -345,12 +345,12 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the research branch (mode `note`), and the `gh|issue comment`
   line of the stub log (output `comment`).
 - **Acceptance:**
-  - [ ] Smoke: with `mode` `note` and `output` `branch`, the branch has one commit with only `docs/research/002-ticket.md`, and the state has `spec` `002`.
-  - [ ] Smoke: with `mode` `note` and `output` `comment`, the issue gets a comment with the note's text, no branch `research/issues-11` exists locally or on origin, and the label is changed.
-  - [ ] Smoke: `output` `comment` with `mode` `spec`, or with `writeBack` false, fails at the start and names the conflict.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: with `mode` `note` and `output` `branch`, the branch has one commit with only `docs/research/002-ticket.md`, and the state has `spec` `002`.
+  - [x] Smoke: with `mode` `note` and `output` `comment`, the issue gets a comment with the note's text, no branch `research/issues-11` exists locally or on origin, and the label is changed.
+  - [x] Smoke: `output` `comment` with `mode` `spec`, or with `writeBack` false, fails at the start and names the conflict.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 8 - Web access and the research agent's rules for unattended runs
+### [x] Task 8 - Web access and the research agent's rules for unattended runs
 
 - **Files:** `scripts/relay.ps1` (modify), `template/agents/research.md`
   (modify), `tests/smoke.ps1` (modify)
@@ -376,15 +376,15 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the argument list of the research call in the stub log, per
   provider, and the rendered agent files after `install.ps1`.
 - **Acceptance:**
-  - [ ] Smoke: Copilot, `web` `off`: the deny list of the intake research call contains `url`; `on`: the allow list contains `url`; `allowlist` with `docs.github.com`: the call has `--allow-url=docs.github.com` and no `url` in the allow list.
-  - [ ] Smoke: Claude Code, `web` `off`: the call has `--disallowedTools WebSearch,WebFetch`; `allowlist`: `WebFetch(domain:docs.github.com)`.
-  - [ ] Smoke: the interactive `relay research` call has none of these flags.
-  - [ ] Smoke: `.github/agents/research.agent.md` and `.claude/agents/research.md` contain "Unattended runs" after `install.ps1`.
+  - [x] Smoke: Copilot, `web` `off`: the deny list of the intake research call contains `url`; `on`: the allow list contains `url`; `allowlist` with `docs.github.com`: the call has `--allow-url=docs.github.com` and no `url` in the allow list.
+  - [x] Smoke: Claude Code, `web` `off`: the call has `--disallowedTools WebSearch,WebFetch`; `allowlist`: `WebFetch(domain:docs.github.com)`.
+  - [x] Smoke: the interactive `relay research` call has none of these flags.
+  - [x] Smoke: `.github/agents/research.agent.md` and `.claude/agents/research.md` contain "Unattended runs" after `install.ps1`.
   - [ ] (manual) With real Copilot CLI and `web` `off`, ask the research agent in an intake run to fetch a URL named in a test ticket: the run finishes and the note says web access was not available.
   - [ ] (manual) With real Claude Code and `web` `allowlist`, confirm that `WebFetch(domain:...)` is accepted as a rule and a fetch outside the list is denied.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 9 - Doctor, state and presets
+### [x] Task 9 - Doctor, state and presets
 
 - **Files:** `scripts/relay.ps1` (modify), `board/STATE.md` (modify),
   `presets/*.json` (modify, all five), `tests/smoke.ps1` (modify)
@@ -399,13 +399,13 @@ the type; `repo` empty means the repository relay is installed in.
   preset gets `"intake": { "sources": [] }`.
 - **Tests at:** the output of `relay doctor` and `relay state -Json`.
 - **Acceptance:**
-  - [ ] Smoke: `relay doctor` shows the source line with `intake.sources` set and nothing about intake without it.
-  - [ ] Smoke: `relay doctor` fails with `output` `comment` and `mode` `spec`.
-  - [ ] Smoke: `relay state -Json` has `intake` with the researched ticket (key, state, spec, branch).
-  - [ ] Smoke: every preset parses as JSON and has `intake.sources`.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] Smoke: `relay doctor` shows the source line with `intake.sources` set and nothing about intake without it.
+  - [x] Smoke: `relay doctor` fails with `output` `comment` and `mode` `spec`.
+  - [x] Smoke: `relay state -Json` has `intake` with the researched ticket (key, state, spec, branch).
+  - [x] Smoke: every preset parses as JSON and has `intake.sources`.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
-### [ ] Task 10 - Documentation and timer files
+### [x] Task 10 - Documentation and timer files
 
 - **Files:** `docs/INTAKE.md` (create), `README.md` (modify),
   `docs/AUTOPILOT.md` (modify), `server/README.md` (modify),
@@ -435,10 +435,10 @@ the type; `repo` empty means the repository relay is installed in.
 - **Tests at:** the server-files section of the smoke test (files exist and
   parse).
 - **Acceptance:**
-  - [ ] Smoke: `server/relay-intake.service` and `server/relay-intake.timer` exist; the service line contains `intake run`.
-  - [ ] `docs/INTAKE.md` names every key of the `intake` block of this spec.
+  - [x] Smoke: `server/relay-intake.service` and `server/relay-intake.timer` exist; the service line contains `intake run`.
+  - [x] `docs/INTAKE.md` names every key of the `intake` block of this spec.
   - [ ] (manual) On Windows, register the scheduled task from `docs/INTAKE.md` and start it once by hand: one test ticket is researched without a window asking for anything.
-  - [ ] `pwsh -File tests/smoke.ps1` passes.
+  - [x] `pwsh -File tests/smoke.ps1` passes.
 
 ## Open questions
 
@@ -472,3 +472,50 @@ the type; `repo` empty means the repository relay is installed in.
 
 ## Implementation notes
 
+Built in one go on the branch `intake` (2026-12-16), not task by task with
+autopilot. All acceptance items are ticked from `pwsh -File tests/smoke.ps1`
+on PowerShell 7 on Linux; Windows PowerShell 5.1 runs in CI. The `(manual)`
+items are open: no real Copilot CLI or Claude Code call was made.
+
+Where the build differs from the text above:
+
+- **Number:** `Get-NextSpecNumber` also looks at `docs/research` (main
+  folder and research branches), so a note-only branch (`mode` `note`) from
+  another machine cannot get the same number.
+- **Commit:** relay adds exactly the checked paths (`git --literal-pathspecs
+  add -A -- <paths>`), so `.relay/ticket.md` cannot go along even where
+  `.relay/` is not ignored.
+- **`-Force`:** the research branch is pushed with `--force`, because the
+  first research may already be on the remote. An open pull request of the
+  first research stays; `gh pr create` then fails and relay prints the
+  compare link.
+- **Lock for `-Ticket`:** a single ticket takes the intake lock too and
+  exits with 1 while another run is active (the loop exits with 0).
+- **Failure comment:** the comment after `maxAttempts` failures carries only
+  the first line of the reason. The agent's output (last 20 lines) stays in
+  `.relay/intake.json`; it may quote code and the ticket may be public.
+- **Output `comment`:** when that comment cannot be posted the ticket
+  counts as failed, because the comment is the result.
+- **Summary line:** `notify.command` gets it only when a ticket was tried or
+  the run was stopped; an evening without tickets sends nothing.
+- **Limits:** `maxTickets` 0 means no limit (as `maxMinutes`). With both a
+  failed ticket and a stop, the exit code is 4.
+- **`intake list`** also shows the tickets from `.relay/intake.json` that
+  the source no longer lists (their label changed), so the morning view is
+  complete.
+- **Config:** a source name may hold letters, digits and `. _ -`; an empty
+  `allowPaths` keeps the default; `comment` other than `summary`, `full`,
+  `none` fails at the start.
+- **Summary format:** the files, the branch and the pull request are list
+  items (`- Branch: ...`), so they do not run into one paragraph.
+- **Stubs:** Task 8 also changes `tests/stubs/agent-stub.ps1` (it skips the
+  values of `--allowedTools` and `--disallowedTools`). The gh stub got
+  `RELAY_STUB_GH_FAIL` and `RELAY_STUB_GH_VIEW`, the agent stub
+  `RELAY_STUB_INTAKE_KEY`.
+- **Smoke test:** intake has its own throwaway repository (`idemo`), so the
+  numbers of the acceptance items (`002`) hold. "Output `pr` and no usable
+  gh" is tested with a failing `gh pr create`: a `github` source without a
+  logged-in GitHub CLI lists no ticket at all.
+- **Docs:** `docs/WORKFLOW.md` (installed as `docs/RELAY.md`) and the
+  roadmap in `docs/DESIGN.md` mention intake; `server/README.md` says that
+  the Copilot token rule comes from the documentation, not from a real run.
