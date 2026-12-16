@@ -1,6 +1,6 @@
 # 008 - Ticket sources: Jira (Data Center, Cloud) and a command
 
-**Status:** draft
+**Status:** approved (2026-12-16, Sören Lemke: All open questions with their recommendation (decision given to Claude in chat, entered by Claude))
 **Research note:** docs/research/007-ticket-intake.md
 
 ## Goal
@@ -263,6 +263,7 @@ Source configuration this spec adds (in `intake.sources`):
 
 ## Open questions
 
+- **Decided (2026-12-16, Sören Lemke):** All open questions with their recommendation (decision given to Claude in chat, entered by Claude)
 - **API version for Jira Cloud:** Recommendation: v2 paths for both flavors.
   Text is plain there, so one converter and one code path serve both. v3
   would need the JSON document format for comments.

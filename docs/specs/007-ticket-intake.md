@@ -1,6 +1,6 @@
 # 007 - Ticket intake: unattended research from tickets
 
-**Status:** draft
+**Status:** approved (2026-12-16, Sören Lemke: All open questions with their recommendation (decision given to Claude in chat, entered by Claude))
 **Research note:** docs/research/007-ticket-intake.md
 
 ## Goal
@@ -442,6 +442,7 @@ the type; `repo` empty means the repository relay is installed in.
 
 ## Open questions
 
+- **Decided (2026-12-16, Sören Lemke):** All open questions with their recommendation (decision given to Claude in chat, entered by Claude)
 - **Who may trigger research?** Recommendation: the label is the gate. On
   GitHub only people with triage rights can set a label, so no author list is
   needed. Tickets are never picked up by text alone.
