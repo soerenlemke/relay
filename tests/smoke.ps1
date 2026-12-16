@@ -1230,9 +1230,16 @@ $iPs = (Get-Process -Id $PID).Path
 $iState = Join-Path $iRepo '.relay/intake.json'
 $iIssues = Join-Path $tmp 'issues.json'
 
+# out is the output as printed. flat is the same on one line without colours:
+# PowerShell 7 wraps an error message at the width of the console.
 function Invoke-Intake([string[]]$relayArgs) {
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $o = (& $iPs -NoProfile -File $iRelay @relayArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"; return @{ code = $LASTEXITCODE; out = $o } }
+    try {
+        $o = (& $iPs -NoProfile -File $iRelay @relayArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+        $flat = ((($o -replace "$([char]27)\[[0-9;]*m", '') -replace '\r?\n\s*\|\s*', ' ') -replace '\s+', ' ')
+        return @{ code = $code; out = $o; flat = $flat }
+    }
     finally { $ErrorActionPreference = $oldEap }
 }
 # Sets the intake block of the test config (keys not named get relay's defaults).
@@ -1322,13 +1329,13 @@ try {
     Check ($line -and $line -like '*--state open --label relay-research --limit 30 --json number,title,body,url,author,labels,updatedAt*') "intake list asks gh for the label and the fields ($line)"
     Set-IntakeConfig @{ sources = @([pscustomobject]@{ type = 'nope' }) }
     $r = Invoke-Intake @('intake', 'list')
-    Check ($r.code -ne 0 -and $r.out -match "'nope'") "an unknown source type fails and is named ($($r.out))"
+    Check ($r.code -ne 0 -and $r.flat -match "source type 'nope'") "an unknown source type fails and is named ($($r.flat))"
     Set-IntakeConfig @{ sources = @($iSource, [pscustomobject]@{ type = 'github'; name = 'issues'; label = 'other' }) }
     $r = Invoke-Intake @('intake', 'list')
-    Check ($r.code -ne 0 -and $r.out -match "named 'issues'") 'two sources with the same name fail'
+    Check ($r.code -ne 0 -and $r.flat -match "named 'issues'") 'two sources with the same name fail'
     Set-IntakeConfig @{ sources = @($iSource); output = 'ftp' }
     $r = Invoke-Intake @('intake', 'list')
-    Check ($r.code -ne 0 -and $r.out -match 'local, branch, pr, comment') "an unknown output fails and names the allowed values ($($r.out))"
+    Check ($r.code -ne 0 -and $r.flat -match 'local, branch, pr, comment') "an unknown output fails and names the allowed values ($($r.flat))"
 
     # --- Tasks 2 and 3: one ticket ------------------------------------------
     Set-IntakeConfig @{ sources = @($iSource); output = 'local'; writeBack = $false }
@@ -1355,7 +1362,7 @@ try {
     Check ($r.out -match 'issues:11\s+researched\s+1') 'intake list shows the researched ticket'
 
     $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11')
-    Check ($r.code -ne 0 -and $r.out -match 'already researched' -and $r.out -match '-Force') 'intake: a researched ticket is refused without -Force'
+    Check ($r.code -ne 0 -and $r.flat -match 'already researched' -and $r.flat -match 'again with -Force') 'intake: a researched ticket is refused without -Force'
     $before = @(Get-Content $env:RELAY_STUB_LOG).Count
     $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-Force')
     $line = [string](@(Get-NewLog $before | Where-Object { $_ -like 'copilot|research|*' }) | Select-Object -First 1)
@@ -1390,7 +1397,7 @@ try {
     $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:11', '-Force', '-DryRun')
     Check ($r.code -eq 0 -and $r.out -match 'would research: issues:11 First wish') "intake: -Ticket finds an issue without the label ($($r.out))"
     $r = Invoke-Intake @('intake', 'run', '-Ticket', 'issues:99')
-    Check ($r.code -ne 0 -and $r.out -match 'issues:99 not found') 'intake: an unknown ticket fails clearly'
+    Check ($r.code -ne 0 -and $r.flat -match 'issues:99 not found') 'intake: an unknown ticket fails clearly'
     $env:RELAY_STUB_GH_VIEW = ''
 
     # The interactive research command is as before.
@@ -1424,7 +1431,7 @@ try {
     $r = Invoke-Intake @('intake', 'run')
     Check ($r.code -eq 0 -and $r.out -match 'intake: 1 researched, 0 failed, 0 left' -and (Get-IntakeState).'issues:13'.spec -eq '004') "a second run does the third ticket ($($r.out))"
     $r = Invoke-Intake @('queue', 'add', '001', '-Branch', 'intake')
-    Check ($r.code -ne 0 -and $r.out -match 'intake is reserved') 'queue add refuses the branch name intake'
+    Check ($r.code -ne 0 -and $r.flat -match 'intake is reserved') 'queue add refuses the branch name intake'
     $msg = Get-ThrownMessage { & $iRelay autopilot 001 -Branch intake }
     Check ($msg -match 'intake is reserved') 'autopilot refuses the branch name intake'
     # An autopilot lock keeps intake from starting.
@@ -1523,7 +1530,7 @@ try {
     $env:RELAY_STUB_GH_FAIL = 'issue comment'
     $r = Invoke-Intake @('intake', 'run')
     $st = Get-IntakeState
-    Check ($r.code -eq 0 -and $st.'issues:11'.state -eq 'researched' -and $st.'issues:11'.writeBack -match 'failed' -and $r.out -match 'write-back for issues:11 failed') "a failing write-back is a warning, the ticket stays researched ($($r.out))"
+    Check ($r.code -eq 0 -and $st.'issues:11'.state -eq 'researched' -and $st.'issues:11'.writeBack -match 'failed' -and $r.flat -match 'write-back for issues:11 failed') "a failing write-back is a warning, the ticket stays researched ($($r.out))"
     $env:RELAY_STUB_GH_FAIL = ''
 
     # --- Task 7: mode note and output comment -------------------------------
@@ -1557,12 +1564,12 @@ try {
     Reset-Intake
     Set-IntakeConfig @{ sources = @($iSource); mode = 'spec'; output = 'comment' }
     $r = Invoke-Intake @('intake', 'run')
-    Check ($r.code -ne 0 -and $r.out -match 'output comment needs intake\.mode note' -and -not (Test-Path $iState)) "output comment with mode spec fails at the start ($($r.out))"
+    Check ($r.code -ne 0 -and $r.flat -match 'output comment needs intake\.mode note' -and -not (Test-Path $iState)) "output comment with mode spec fails at the start ($($r.flat))"
     $r = Invoke-Intake @('doctor')
     Check ($r.code -ne 0 -and $r.out -match 'FAIL\s+intake: intake\.output comment needs intake\.mode note') 'doctor fails with output comment and mode spec'
     Set-IntakeConfig @{ sources = @($iSource); mode = 'note'; output = 'comment'; writeBack = $false }
     $r = Invoke-Intake @('intake', 'run')
-    Check ($r.code -ne 0 -and $r.out -match 'output comment needs intake\.writeBack true') 'output comment with writeBack false fails at the start'
+    Check ($r.code -ne 0 -and $r.flat -match 'output comment needs intake\.writeBack true') 'output comment with writeBack false fails at the start'
 
     # --- Task 8: web access --------------------------------------------------
     function Get-ResearchCall([hashtable]$intakeValues) {
@@ -1602,10 +1609,10 @@ try {
     [System.IO.File]::WriteAllText($iConfigPath, ($cfg | ConvertTo-Json -Depth 10), $utf8)
     Set-IntakeConfig ($base + @{ web = 'allowlist' })
     $r = Invoke-Intake @('intake', 'list')
-    Check ($r.code -ne 0 -and $r.out -match 'allowlist needs at least one entry') 'web allowlist without allowUrls fails at the start'
+    Check ($r.code -ne 0 -and $r.flat -match 'allowlist needs at least one entry') 'web allowlist without allowUrls fails at the start'
     Set-IntakeConfig ($base + @{ web = 'sometimes' })
     $r = Invoke-Intake @('intake', 'list')
-    Check ($r.code -ne 0 -and $r.out -match 'off, allowlist, on') 'an unknown web value fails at the start'
+    Check ($r.code -ne 0 -and $r.flat -match 'off, allowlist, on') 'an unknown web value fails at the start'
 
     # --- Task 9: doctor and state -------------------------------------------
     Reset-Intake
